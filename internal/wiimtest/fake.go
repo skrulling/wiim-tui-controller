@@ -5,6 +5,9 @@ package wiimtest
 import (
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -41,6 +44,10 @@ func New(t *testing.T, names ...string) *Cluster {
 	for i, name := range names {
 		s := &Speaker{Name: name, UUID: fmt.Sprintf("FF00000000000000000000%02X", i), Volume: 20, State: "stop", Loop: 4}
 		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/art.png" {
+				serveArt(w)
+				return
+			}
 			c.handle(s, w, r.URL.Query().Get("command"))
 		}))
 		t.Cleanup(srv.Close)
@@ -137,7 +144,8 @@ func (c *Cluster) handle(s *Speaker, w http.ResponseWriter, cmd string) {
 		js(map[string]string{"type": "0", "ch": ch, "mode": mode, "loop": strconv.Itoa(s.Loop), "status": s.State,
 			"curpos": "60000", "totlen": "180000", "Title": "", "vol": strconv.Itoa(vol), "mute": b01(s.Muted)})
 	case cmd == "getMetaInfo":
-		js(map[string]any{"metaData": map[string]string{"title": "Test Song", "artist": "Test Artist", "album": "Test Album"}})
+		js(map[string]any{"metaData": map[string]string{"title": "Test Song", "artist": "Test Artist", "album": "Test Album",
+			"albumArtURI": "https://" + s.Host + "/art.png", "sampleRate": "44100", "bitDepth": "16", "bitRate": "320"}})
 	case cmd == "multiroom:getSlaveList":
 		var list []map[string]any
 		for _, m := range s.Members {
@@ -222,6 +230,22 @@ func (c *Cluster) handle(s *Speaker, w http.ResponseWriter, cmd string) {
 	default:
 		ok()
 	}
+}
+
+// serveArt sends a 4×4 cover: red on top, blue below.
+func serveArt(w http.ResponseWriter) {
+	img := image.NewRGBA(image.Rect(0, 0, 4, 4))
+	for y := range 4 {
+		for x := range 4 {
+			c := color.RGBA{255, 0, 0, 255}
+			if y >= 2 {
+				c = color.RGBA{0, 0, 255, 255}
+			}
+			img.Set(x, y, c)
+		}
+	}
+	w.Header().Set("Content-Type", "image/png")
+	png.Encode(w, img)
 }
 
 func b01(b bool) string {

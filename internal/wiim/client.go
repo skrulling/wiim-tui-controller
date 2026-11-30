@@ -206,8 +206,10 @@ type MetaInfo struct {
 	Title      string
 	Artist     string
 	Album      string
-	SampleRate string
-	BitDepth   string
+	SampleRate string // Hz, e.g. "44100"
+	BitDepth   string // e.g. "16"
+	BitRate    string // kbps, e.g. "320"
+	ArtURL     string // cover image, when the source gives one
 }
 
 func (c *Client) MetaInfo(ctx context.Context, host string) (MetaInfo, error) {
@@ -233,6 +235,8 @@ func (c *Client) MetaInfo(ctx context.Context, host string) (MetaInfo, error) {
 		Album:      get("album"),
 		SampleRate: get("sampleRate"),
 		BitDepth:   get("bitDepth"),
+		BitRate:    get("bitRate"),
+		ArtURL:     get("albumArtURI"),
 	}, nil
 }
 

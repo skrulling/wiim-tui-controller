@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -174,8 +175,20 @@ func (m *model) nowPlayingBody(sel *wiim.Speaker, w int) string {
 	if !lst.loaded {
 		return subtleSt.Render("Connecting…")
 	}
-	var lines []string
 
+	// Two rows of bars when the screen is tall enough for them.
+	barRows := 1
+	if m.height == 0 || m.height >= 28 {
+		barRows = 2
+	}
+	// Album art on the left when there's room: a square of h rows, 2h cells.
+	textW, artH := w, 0
+	if w >= 60 {
+		artH = 7 + barRows // as tall as the text below
+		textW = w - artH*2 - 2
+	}
+
+	var lines []string
 	title, artist := lst.meta.Title, lst.meta.Artist
 	if album := lst.meta.Album; album != "" && artist != "" {
 		artist += " · " + album
@@ -187,9 +200,14 @@ func (m *model) nowPlayingBody(sel *wiim.Speaker, w int) string {
 			title = wiim.SourceName(lst.status.Mode)
 		}
 	}
-	lines = append(lines, selSt.Render(truncate(title, w)))
-	lines = append(lines, subtleSt.Render(truncate(artist, w)))
-	lines = append(lines, "")
+	lines = append(lines, selSt.Render(truncate(title, textW)))
+	lines = append(lines, subtleSt.Render(truncate(artist, textW)))
+	quality := ""
+	if lst.status.State != "stop" {
+		quality = qualityText(lst.meta)
+	}
+	lines = append(lines, subtleSt.Render(truncate(quality, textW)))
+	lines = append(lines, strings.Split(m.barsView(textW, barRows), "\n")...)
 
 	// State, source and play mode
 	parts := []string{stateIcon(lst.status) + " " + stateLabel(lst.status.State), wiim.SourceName(lst.status.Mode)}
@@ -205,10 +223,11 @@ func (m *model) nowPlayingBody(sel *wiim.Speaker, w int) string {
 	line := strings.Join(parts, subtleSt.Render(" · "))
 	if lst.status.Duration > 0 {
 		pos := fmt.Sprintf("%s / %s", clock(lst.status.Position), clock(lst.status.Duration))
-		lines = append(lines, pad(line, w-lipgloss.Width(pos))+subtleSt.Render(pos))
-		lines = append(lines, bar(float64(lst.status.Position)/float64(lst.status.Duration), w, "━", "─"))
+		line = truncate(line, textW-lipgloss.Width(pos)-1)
+		lines = append(lines, pad(line, textW-lipgloss.Width(pos))+subtleSt.Render(pos))
+		lines = append(lines, bar(float64(lst.status.Position)/float64(lst.status.Duration), textW, "━", "─"))
 	} else {
-		lines = append(lines, line, "")
+		lines = append(lines, truncate(line, textW), "")
 	}
 	lines = append(lines, "")
 
@@ -221,13 +240,34 @@ func (m *model) nowPlayingBody(sel *wiim.Speaker, w int) string {
 	if st.status.Muted {
 		val = errSt.Render(" muted")
 	}
-	bw := w - lipgloss.Width(label) - lipgloss.Width(val)
+	bw := textW - lipgloss.Width(label) - lipgloss.Width(val)
 	vbar := bar(float64(st.status.Volume)/100, bw, "█", "░")
 	if st.status.Muted {
 		vbar = barBackSt.Render(strings.Repeat("░", max(0, bw)))
 	}
 	lines = append(lines, label+vbar+val)
-	return strings.Join(lines, "\n")
+
+	text := strings.Join(lines, "\n")
+	if artH == 0 {
+		return text
+	}
+	return lipgloss.JoinHorizontal(lipgloss.Top, m.artView(artH*2, artH), "  ", text)
+}
+
+// qualityText is e.g. "16-bit · 44.1 kHz · 320 kbps", from what the source reports.
+func qualityText(meta wiim.MetaInfo) string {
+	var parts []string
+	if n, err := strconv.Atoi(meta.BitDepth); err == nil && n > 0 {
+		parts = append(parts, fmt.Sprintf("%d-bit", n))
+	}
+	if n, err := strconv.Atoi(meta.SampleRate); err == nil && n > 0 {
+		khz := strconv.FormatFloat(float64(n)/1000, 'f', -1, 64)
+		parts = append(parts, khz+" kHz")
+	}
+	if n, err := strconv.Atoi(meta.BitRate); err == nil && n > 0 {
+		parts = append(parts, fmt.Sprintf("%d kbps", n))
+	}
+	return strings.Join(parts, " · ")
 }
 
 // height is how many screen lines the menu needs without scrolling.
