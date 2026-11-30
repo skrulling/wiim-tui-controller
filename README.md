@@ -5,26 +5,28 @@ playback, groups, inputs, EQ, presets and speaker settings for every WiiM on
 your network, from one screen, plus one-line commands for scripts.
 
 ```
- ◉ WiiM                                                                                  3 speakers
-╭─ 1 Speakers ─────────────────────────────╮╭─ 2 Player ─────────────────────────────────────────╮
-│   Kitchen                          ■  30 ││ Too Long / Steam Machine                           │
-│ ▸ Living Room                      ▶  24 ││ Daft Punk · Alive 2007                             │
-│     └ Living Room R (right)           24 ││                                                    │
-│                                          ││ ▶ Playing · Spotify · ⤮ shuffle        2:44 / 7:02 │
-│                                          ││ ━━━━━━━━━━━━━━━━━━━━━━━━────────────────────────── │
-│                                          ││                                                    │
-│                                          ││ Volume ███████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░  24 │
-╰──────────────────────────────────────────╯╰────────────────────────────────────────────────────╯
-╭─ 3 Settings · Living Room ─────────────────────────────────────────────────────────────────────╮
-│ ▸ Name          Living Room  enter                          Model     WiiM Sound Lite          │
-│   Group         Stereo pair main speaker                    Address   192.168.1.20             │
-│   Input         Spotify                                     Wi-Fi     strong (-55 dBm)         │
-│   EQ            choose a preset                             Firmware  5.2.829446               │
-│   Balance       centre                                                                         │
-│   Sleep timer   off                                                                            │
-│   Status light  on or off                                                                      │
-│   Restart                                                                                      │
-╰────────────────────────────────────────────────────────────────────────────────────────────────╯
+ ◉ WiiM                                                                                                       3 speakers
+╭─ 1 Speakers ─────────────────────────────────╮╭─ 2 Player ───────────────────────────────────────────────────────────╮
+│   Kitchen                              ■  30 ││ ░░▒▒▓▓████████▓▓▒▒  Too Long / Steam Machine                         │
+│ ▸ Living Room                          ▶  24 ││ ░▒▓▓██▓▓▒▒▒▒▓▓██▓▒  Daft Punk · Alive 2007                           │
+│     └ Living Room R (right)               24 ││ ▒▓██▓▒░    ░▒▓██▓▒  16-bit · 44.1 kHz · 320 kbps                     │
+│                                              ││ ▓██▓▒░  ♪♪  ░▒▓██▓  ▅▅ ▆▆ ▄▄ ▃▃ ▅▅ ▂▂    ▁▁ ▃▃ ▁▁    ▁▁              │
+│                                              ││ ▓██▓▒░  ♪♪  ░▒▓██▓  ██ ██ ██ ██ ██ ██ ██ ▇▇ ██ ▆▆ ▃▃ ▆▆ ▃▃ ▁▁ ▂▂ ▁▁  │
+│                                              ││ ▒▓██▓▒░    ░▒▓██▓▒  ▶ Playing · Spotify · ⤮ shuffle      2:44 / 7:02 │
+│                                              ││ ░▒▓▓██▓▓▒▒▒▒▓▓██▓▒  ━━━━━━━━━━━━━━━━━━────────────────────────────── │
+│                                              ││ ░░▒▒▓▓████████▓▓▒▒                                                   │
+│                                              ││ ░░░▒▒▒▓▓▓▓▓▓▒▒▒░░░  Volume ████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  24 │
+╰──────────────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────╯
+╭─ 3 Settings · Living Room ───────────────────────────────────────────────────────────────────────────────────────────╮
+│ ▸ Name          Living Room  enter                                              Model     WiiM Sound Lite            │
+│   Group         Stereo pair main speaker                                        Address   192.168.1.20               │
+│   Input         Spotify                                                         Wi-Fi     strong (-55 dBm)           │
+│   EQ            choose a preset                                                 Firmware  5.2.829446                 │
+│   Balance       centre                                                                                               │
+│   Sleep timer   off                                                                                                  │
+│   Status light  on or off                                                                                            │
+│   Restart                                                                                                            │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
  ↑↓ setting · enter change · ←→ panels · ? keys · q quit
 ```
 
@@ -33,6 +35,8 @@ your network, from one screen, plus one-line commands for scripts.
   **↑ ↓** and **Enter** inside, **Esc** to go back.
 - **?** lists every key for where you are, and runs the one you pick, so
   there's nothing to memorise. The key bar at the bottom is clickable.
+- Shows the album art of what's playing, in colour, with animated bars and
+  the stream quality (bit depth, sample rate, bit rate).
 - Group speakers, take them out of groups, and set each speaker's own volume.
 - Works with the mouse too: click a speaker, scroll to change the volume.
 - A single small program for macOS, Linux and Windows, with nothing else to install.
@@ -62,7 +66,7 @@ and put `wiim` somewhere on your PATH.
 Run `wiim` to open the controller. The screen has three panels:
 
 1. **Speakers**: your speakers and groups
-2. **Player**: what's playing
+2. **Player**: what's playing, with its album art
 3. **Settings**: the selected speaker's settings
 
 Move between panels like in lazygit: **← →** (or **h l**, **Tab**), jump
@@ -179,6 +183,12 @@ Grouping (`multiroom:*`, `ConnectMasterAp:JoinGroupMaster`), balance and the
 status light aren't in the official documentation; they come from the WiiM
 community. Renaming takes plain text (older LinkPlay docs say hex, but current
 firmware stores the text as given).
+
+Album art comes from the `albumArtURI` the speaker reports (Spotify, TIDAL
+and most streaming sources give one) and is drawn with half-block characters,
+so it works in any terminal with colour. The bars are decoration: the speaker
+plays the stream itself and never sends audio to your computer, so they move
+while music plays but don't follow the sound.
 
 Built with Go, [Bubble Tea](https://github.com/charmbracelet/bubbletea) and
 [Lip Gloss](https://github.com/charmbracelet/lipgloss).

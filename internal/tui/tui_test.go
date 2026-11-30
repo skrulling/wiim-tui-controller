@@ -2,12 +2,15 @@ package tui
 
 import (
 	"fmt"
+	"image"
+	"image/color"
 	"strings"
 	"testing"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/muesli/termenv"
 
 	"github.com/skrulling/wiim-tui-controller/internal/wiim"
 	"github.com/skrulling/wiim-tui-controller/internal/wiimtest"
@@ -42,8 +45,8 @@ func (h *harness) run(cmd tea.Cmd) {
 			h.run(c)
 		}
 		return
-	case tickMsg:
-		return // don't loop on the refresh timer
+	case tickMsg, barsMsg:
+		return // don't loop on the refresh timer or the animation
 	}
 	if strings.Contains(fmt.Sprintf("%T", msg), "cursor.") {
 		return // text cursor blinking
@@ -366,3 +369,131 @@ func TestLayouts(t *testing.T) {
 }
 
 func lipglossWidth(s string) int { return lipgloss.Width(s) }
+
+func TestAlbumArtAndBars(t *testing.T) {
+	c := wiimtest.New(t, "Kitchen")
+	c.Get("Kitchen").State = "play"
+	h := newHarness(t, c)
+	m := h.m
+
+	// The cover was downloaded and is drawn next to the track.
+	url := m.artURL()
+	if !strings.HasSuffix(url, "/art.png") || m.art.images[url] == nil {
+		t.Fatalf("art not loaded: url=%q images=%v", url, m.art.images)
+	}
+	view := m.View()
+	for _, want := range []string{"▀", "Test Song", "16-bit · 44.1 kHz · 320 kbps"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("view lacks %q:\n%s", want, view)
+		}
+	}
+
+	// The bars move while playing…
+	if !m.bars.running {
+		t.Fatal("bars not started while playing")
+	}
+	for range 10 {
+		m.stepBars()
+	}
+	peak := 0.0
+	for _, l := range m.bars.level {
+		peak = max(peak, l)
+	}
+	if peak == 0 {
+		t.Fatal("bars didn't move while playing")
+	}
+
+	// …and fall and stop ticking once the music stops.
+	m.state(m.selected).status.State = "pause"
+	var cmd tea.Cmd = func() tea.Msg { return nil }
+	for i := 0; cmd != nil; i++ {
+		if i > 100 {
+			t.Fatal("bars never stopped")
+		}
+		cmd = m.stepBars()
+	}
+	if m.bars.running {
+		t.Error("still marked running")
+	}
+
+	// Narrow screens skip the art; stopped speakers show no cover.
+	m.Update(tea.WindowSizeMsg{Width: 60, Height: 40})
+	if strings.Contains(m.View(), "▀") {
+		t.Error("art drawn on a narrow screen")
+	}
+	m.Update(tea.WindowSizeMsg{Width: 110, Height: 40})
+	m.state(m.selected).status.State = "stop"
+	if m.artURL() != "" || !strings.Contains(m.View(), "♪") {
+		t.Error("stopped speaker should show the placeholder")
+	}
+}
+
+func TestRenderArtColours(t *testing.T) {
+	old := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	defer lipgloss.SetColorProfile(old)
+
+	img := image.NewRGBA(image.Rect(0, 0, 8, 8))
+	for y := range 8 {
+		for x := range 8 {
+			c := color.RGBA{255, 0, 0, 255}
+			if y >= 4 {
+				c = color.RGBA{0, 0, 255, 255}
+			}
+			img.Set(x, y, c)
+		}
+	}
+	out := renderArt(img, 2, 1) // one row: red top pixels, blue bottom pixels
+	if !strings.Contains(out, "38;2;255;0;0") || !strings.Contains(out, "48;2;0;0;255") {
+		t.Errorf("unexpected colours: %q", out)
+	}
+	if lipgloss.Width(out) != 2 {
+		t.Errorf("width %d, want 2", lipgloss.Width(out))
+	}
+}
+
+func TestFailedArtIsRetried(t *testing.T) {
+	c := wiimtest.New(t, "Kitchen")
+	c.Get("Kitchen").State = "play"
+	h := newHarness(t, c)
+	m := h.m
+	url := m.artURL()
+
+	// Pretend the download failed: no retry straight away…
+	delete(m.art.images, url)
+	m.gotArt(artMsg{url: url})
+	if m.ensureArt() != nil {
+		t.Fatal("retried a failed cover immediately")
+	}
+	// …but once artRetry has passed, it downloads again.
+	m.art.failed[url] = time.Now().Add(-artRetry - time.Second)
+	h.run(m.ensureArt())
+	if m.art.images[url] == nil {
+		t.Fatal("cover not downloaded on retry")
+	}
+	if _, still := m.art.failed[url]; still {
+		t.Error("success should clear the failure")
+	}
+}
+
+// Optional Player rows give way so the whole screen fits small terminals.
+func TestPlayerFitsShortTerminals(t *testing.T) {
+	c := wiimtest.New(t, "Living Room", "Living Room R")
+	c.Pair("Living Room", "Living Room R")
+	c.Get("Living Room").State = "play"
+	h := newHarness(t, c)
+	for _, size := range [][2]int{{80, 24}, {110, 24}, {80, 30}, {110, 30}, {110, 40}} {
+		h.m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+		view := strings.TrimSuffix(h.m.View(), "\n")
+		if got := strings.Count(view, "\n") + 1; got > size[1] {
+			t.Errorf("%dx%d: view is %d lines:\n%s", size[0], size[1], got, view)
+		}
+		if !strings.Contains(view, "◉ WiiM") || !strings.Contains(view, "Volume") {
+			t.Errorf("%dx%d: header or volume missing:\n%s", size[0], size[1], view)
+		}
+	}
+	// With room to spare, the extras come back.
+	if v := h.m.View(); !strings.Contains(v, "44.1 kHz") {
+		t.Errorf("quality line missing on a tall screen:\n%s", v)
+	}
+}

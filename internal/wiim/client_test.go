@@ -1,7 +1,10 @@
 package wiim
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
+	"hash/crc32"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -100,5 +103,28 @@ func TestClientAgainstFakeSpeaker(t *testing.T) {
 	last := (*cmds)[len(*cmds)-2:]
 	if last[0] != "setPlayerCmd:vol:100" || last[1] != "EQLoad:Bass Booster" {
 		t.Errorf("sent %q", last)
+	}
+}
+
+// A PNG header that claims 60000×60000 pixels must be refused before decoding.
+func TestAlbumArtRejectsHugeImages(t *testing.T) {
+	ihdr := make([]byte, 13)
+	binary.BigEndian.PutUint32(ihdr[0:], 60000)
+	binary.BigEndian.PutUint32(ihdr[4:], 60000)
+	ihdr[8], ihdr[9] = 8, 6 // 8-bit RGBA
+	var png bytes.Buffer
+	png.WriteString("\x89PNG\r\n\x1a\n")
+	binary.Write(&png, binary.BigEndian, uint32(len(ihdr)))
+	chunk := append([]byte("IHDR"), ihdr...)
+	png.Write(chunk)
+	binary.Write(&png, binary.BigEndian, crc32.ChecksumIEEE(chunk))
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write(png.Bytes())
+	}))
+	defer srv.Close()
+	_, err := NewClient().AlbumArt(context.Background(), srv.URL+"/huge.png")
+	if err == nil || !strings.Contains(err.Error(), "too large") {
+		t.Fatalf("want a too-large error, got %v", err)
 	}
 }

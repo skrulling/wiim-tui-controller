@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -75,7 +76,7 @@ func (m *model) View() string {
 	if w >= 90 {
 		lw := max(34, w*2/5)
 		list := m.listBody(lw - 4)
-		np := m.nowPlayingBody(sel, w-lw-4)
+		np := m.nowPlayingBody(sel, w-lw-4, m.playerExtras(sel, w, ""))
 		h := max(lipgloss.Height(list), lipgloss.Height(np))
 		top = lipgloss.JoinHorizontal(lipgloss.Top,
 			box(title(panelSpeakers), padHeight(list, h), lw, m.focus == panelSpeakers),
@@ -84,7 +85,7 @@ func (m *model) View() string {
 		m.panelRects[panelPlayer] = rect{lw, 1, w - lw, h + 2}
 	} else {
 		list := box(title(panelSpeakers), m.listBody(w-4), w, m.focus == panelSpeakers)
-		np := box(title(panelPlayer), m.nowPlayingBody(sel, w-4), w, m.focus == panelPlayer)
+		np := box(title(panelPlayer), m.nowPlayingBody(sel, w-4, m.playerExtras(sel, w, list)), w, m.focus == panelPlayer)
 		top = list + "\n" + np
 		m.panelRects[panelSpeakers] = rect{0, 1, w, lipgloss.Height(list)}
 		m.panelRects[panelPlayer] = rect{0, 1 + lipgloss.Height(list), w, lipgloss.Height(np)}
@@ -164,7 +165,25 @@ func (m *model) listBody(w int) string {
 	return strings.Join(lines, "\n")
 }
 
-func (m *model) nowPlayingBody(sel *wiim.Speaker, w int) string {
+// playerExtras is how many optional rows the Player panel can show (the
+// quality line, then up to two rows of bars) with everything still fitting
+// the terminal. stackedList is the Speakers box when it sits above the Player.
+func (m *model) playerExtras(sel *wiim.Speaker, w int, stackedList string) int {
+	if m.height == 0 {
+		return 3
+	}
+	used := 2 + 2 + 6 // header and key bar, Player borders, its fixed lines
+	if sel != nil {
+		used += lipgloss.Height(m.settingsBody(*sel, w-4)) + 2
+	}
+	if stackedList != "" {
+		used += lipgloss.Height(stackedList)
+	}
+	return max(0, min(3, m.height-used))
+}
+
+// nowPlayingBody draws the Player panel with `extras` optional rows (see playerExtras).
+func (m *model) nowPlayingBody(sel *wiim.Speaker, w, extras int) string {
 	if sel == nil {
 		return ""
 	}
@@ -174,8 +193,16 @@ func (m *model) nowPlayingBody(sel *wiim.Speaker, w int) string {
 	if !lst.loaded {
 		return subtleSt.Render("Connecting…")
 	}
-	var lines []string
 
+	barRows := max(0, extras-1)
+	// Album art on the left when there's room: a square of h rows, 2h cells.
+	textW, artH := w, 0
+	if w >= 60 {
+		artH = 6 + extras // as tall as the text beside it
+		textW = w - artH*2 - 2
+	}
+
+	var lines []string
 	title, artist := lst.meta.Title, lst.meta.Artist
 	if album := lst.meta.Album; album != "" && artist != "" {
 		artist += " · " + album
@@ -187,9 +214,18 @@ func (m *model) nowPlayingBody(sel *wiim.Speaker, w int) string {
 			title = wiim.SourceName(lst.status.Mode)
 		}
 	}
-	lines = append(lines, selSt.Render(truncate(title, w)))
-	lines = append(lines, subtleSt.Render(truncate(artist, w)))
-	lines = append(lines, "")
+	lines = append(lines, selSt.Render(truncate(title, textW)))
+	lines = append(lines, subtleSt.Render(truncate(artist, textW)))
+	quality := ""
+	if lst.status.State != "stop" {
+		quality = qualityText(lst.meta)
+	}
+	if extras > 0 {
+		lines = append(lines, subtleSt.Render(truncate(quality, textW)))
+	}
+	if barRows > 0 {
+		lines = append(lines, strings.Split(m.barsView(textW, barRows), "\n")...)
+	}
 
 	// State, source and play mode
 	parts := []string{stateIcon(lst.status) + " " + stateLabel(lst.status.State), wiim.SourceName(lst.status.Mode)}
@@ -205,10 +241,11 @@ func (m *model) nowPlayingBody(sel *wiim.Speaker, w int) string {
 	line := strings.Join(parts, subtleSt.Render(" · "))
 	if lst.status.Duration > 0 {
 		pos := fmt.Sprintf("%s / %s", clock(lst.status.Position), clock(lst.status.Duration))
-		lines = append(lines, pad(line, w-lipgloss.Width(pos))+subtleSt.Render(pos))
-		lines = append(lines, bar(float64(lst.status.Position)/float64(lst.status.Duration), w, "━", "─"))
+		line = truncate(line, textW-lipgloss.Width(pos)-1)
+		lines = append(lines, pad(line, textW-lipgloss.Width(pos))+subtleSt.Render(pos))
+		lines = append(lines, bar(float64(lst.status.Position)/float64(lst.status.Duration), textW, "━", "─"))
 	} else {
-		lines = append(lines, line, "")
+		lines = append(lines, truncate(line, textW), "")
 	}
 	lines = append(lines, "")
 
@@ -221,13 +258,34 @@ func (m *model) nowPlayingBody(sel *wiim.Speaker, w int) string {
 	if st.status.Muted {
 		val = errSt.Render(" muted")
 	}
-	bw := w - lipgloss.Width(label) - lipgloss.Width(val)
+	bw := textW - lipgloss.Width(label) - lipgloss.Width(val)
 	vbar := bar(float64(st.status.Volume)/100, bw, "█", "░")
 	if st.status.Muted {
 		vbar = barBackSt.Render(strings.Repeat("░", max(0, bw)))
 	}
 	lines = append(lines, label+vbar+val)
-	return strings.Join(lines, "\n")
+
+	text := strings.Join(lines, "\n")
+	if artH == 0 {
+		return text
+	}
+	return lipgloss.JoinHorizontal(lipgloss.Top, m.artView(artH*2, artH), "  ", text)
+}
+
+// qualityText is e.g. "16-bit · 44.1 kHz · 320 kbps", from what the source reports.
+func qualityText(meta wiim.MetaInfo) string {
+	var parts []string
+	if n, err := strconv.Atoi(meta.BitDepth); err == nil && n > 0 {
+		parts = append(parts, fmt.Sprintf("%d-bit", n))
+	}
+	if n, err := strconv.Atoi(meta.SampleRate); err == nil && n > 0 {
+		khz := strconv.FormatFloat(float64(n)/1000, 'f', -1, 64)
+		parts = append(parts, khz+" kHz")
+	}
+	if n, err := strconv.Atoi(meta.BitRate); err == nil && n > 0 {
+		parts = append(parts, fmt.Sprintf("%d kbps", n))
+	}
+	return strings.Join(parts, " · ")
 }
 
 // height is how many screen lines the menu needs without scrolling.

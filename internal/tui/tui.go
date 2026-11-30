@@ -78,6 +78,9 @@ type model struct {
 	panelRects    [panelCount]rect // where each panel was drawn (for the mouse)
 	footerY       int              // screen row of the key bar
 	footerHits    []footerHit      // clickable key hints in it
+
+	art  artCache
+	bars barsAnim
 }
 
 // footerHit is a clickable key hint in the bottom bar (btop-style).
@@ -273,8 +276,22 @@ func (m *model) Init() tea.Cmd {
 	return tea.Batch(cmds...)
 }
 
+// Update handles a message, then starts loading album art or animating the
+// bars if the player now needs it.
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	_, cmd := m.update(msg)
+	return m, tea.Batch(cmd, m.ensureArt(), m.ensureBars())
+}
+
+func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case artMsg:
+		m.gotArt(msg)
+		return m, nil
+
+	case barsMsg:
+		return m, m.stepBars()
+
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		return m, nil
