@@ -3,10 +3,10 @@ package tui
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"time"
 
+	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/skrulling/wiim-tui-controller/internal/wiim"
@@ -21,14 +21,21 @@ type Options struct {
 
 func Run(c *wiim.Client, o Options) error {
 	m := newModel(c, o)
-	_, err := tea.NewProgram(m, tea.WithAltScreen()).Run()
+	_, err := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion()).Run()
 	return err
 }
 
-const (
+// Timings are variables so tests can speed them up.
+var (
 	refreshEvery = 2 * time.Second
-	volumeStep   = 2
-	bigStep      = 5
+	groupSettle  = 3 * time.Second // speakers take a moment to regroup
+)
+
+const (
+	extrasEvery = 10 * time.Second
+	volumeStep  = 2
+	bigStep     = 5
+	seekStep    = 10 * time.Second
 )
 
 type speakerState struct {
@@ -38,8 +45,13 @@ type speakerState struct {
 	loaded     bool
 	lastLocal  time.Time // last volume/mute change made here
 	sendingVol bool
-	sentVol    int
 	wantVol    int
+
+	// Slower-changing details, fetched for the selected speaker.
+	sleep         time.Duration
+	balance       float64
+	extrasLoaded  bool
+	extrasFetched time.Time
 }
 
 type model struct {
@@ -48,10 +60,12 @@ type model struct {
 
 	speakers []wiim.Speaker
 	states   map[string]*speakerState // by host
-	selected string                   // host of the selected main speaker
+	selected string                   // host of the selected row (main or follower)
 	scanning bool
 
-	picker   *picker
+	// At most one of these pop-ups is open.
+	menu     *menu
+	input    *prompt
 	showHelp bool
 
 	message      string
@@ -59,6 +73,14 @@ type model struct {
 	messageUntil time.Time
 
 	width, height int
+	listTop       int // screen row of the first speaker row (for mouse clicks)
+	listWidth     int
+}
+
+type prompt struct {
+	title    string
+	field    textinput.Model
+	onSubmit func(string) tea.Cmd
 }
 
 func newModel(c *wiim.Client, o Options) *model {
@@ -80,7 +102,15 @@ type statusMsg struct {
 	err    error
 }
 
+type extrasMsg struct {
+	host    string
+	sleep   time.Duration
+	balance float64
+}
+
 type tickMsg time.Time
+
+type rescanMsg struct{}
 
 type volSentMsg struct {
 	host string
@@ -89,13 +119,14 @@ type volSentMsg struct {
 }
 
 type doneMsg struct {
-	host string // refresh this speaker afterwards
-	msg  string // confirmation to show
-	err  error
+	host   string // refresh this speaker afterwards
+	msg    string // confirmation to show
+	err    error
+	rescan bool // groups changed: look again after the speakers settle
 }
 
-type pickerMsg struct {
-	p   *picker
+type menuMsg struct {
+	m   *menu
 	err error
 }
 
@@ -111,6 +142,14 @@ func (m *model) discover(hosts []string, scan time.Duration, full bool) tea.Cmd 
 		}
 		return discoveredMsg{speakers: sp, full: full, err: err}
 	}
+}
+
+// rediscover refreshes known speakers (and scans, unless addresses are fixed).
+func (m *model) rediscover() tea.Cmd {
+	if len(m.opts.Hosts) > 0 {
+		return m.discover(m.opts.Hosts, 0, false)
+	}
+	return m.discover(nil, m.opts.Scan, true)
 }
 
 func (m *model) fetchStatus(s wiim.Speaker) tea.Cmd {
@@ -132,10 +171,25 @@ func (m *model) fetchStatus(s wiim.Speaker) tea.Cmd {
 	}
 }
 
+func (m *model) fetchExtras(host string) tea.Cmd {
+	c := m.c
+	m.state(host).extrasFetched = time.Now()
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		defer cancel()
+		sleep, _ := c.SleepTimer(ctx, host)
+		bal, _ := c.Balance(ctx, host)
+		return extrasMsg{host: host, sleep: sleep, balance: bal}
+	}
+}
+
 func (m *model) refreshAll() tea.Cmd {
-	cmds := make([]tea.Cmd, 0, len(m.speakers))
+	cmds := make([]tea.Cmd, 0, len(m.speakers)+1)
 	for _, s := range m.speakers {
 		cmds = append(cmds, m.fetchStatus(s))
+	}
+	if s := m.selectedSpeaker(); s != nil && time.Since(m.state(s.Host).extrasFetched) > extrasEvery {
+		cmds = append(cmds, m.fetchExtras(s.Host))
 	}
 	return tea.Batch(cmds...)
 }
@@ -147,19 +201,38 @@ func tick() tea.Cmd {
 // act runs a control command in the background and reports back.
 func (m *model) act(host, ok string, f func(ctx context.Context) error) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
-		err := f(ctx)
-		return doneMsg{host: host, msg: ok, err: err}
+		return doneMsg{host: host, msg: ok, err: f(ctx)}
+	}
+}
+
+// actGroup is act for grouping changes, which need a re-scan afterwards.
+func (m *model) actGroup(host, ok string, f func(ctx context.Context) error) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		return doneMsg{host: host, msg: ok, err: f(ctx), rescan: true}
 	}
 }
 
 func (m *model) sendVolume(host string, v int) tea.Cmd {
 	c := m.c
+	s := m.speakerByHost(host)
+	leader := ""
+	if s != nil && s.IsFollower() {
+		leader = m.leaderOf(*s).Host
+	}
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
-		return volSentMsg{host: host, vol: v, err: c.SetVolume(ctx, host, v)}
+		var err error
+		if leader != "" && leader != host {
+			err = c.SetFollowerVolume(ctx, leader, host, v)
+		} else {
+			err = c.SetVolume(ctx, host, v)
+		}
+		return volSentMsg{host: host, vol: v, err: err}
 	}
 }
 
@@ -185,6 +258,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyMsg:
 		return m.handleKey(msg)
 
+	case tea.MouseMsg:
+		return m.handleMouse(msg)
+
 	case discoveredMsg:
 		if msg.full || len(m.opts.Hosts) > 0 {
 			m.scanning = false
@@ -195,6 +271,10 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.mergeSpeakers(msg.speakers, msg.full)
 		return m, m.refreshAll()
+
+	case rescanMsg:
+		m.scanning = true
+		return m, m.rediscover()
 
 	case statusMsg:
 		st := m.state(msg.host)
@@ -212,6 +292,11 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case extrasMsg:
+		st := m.state(msg.host)
+		st.sleep, st.balance, st.extrasLoaded = msg.sleep, msg.balance, true
+		return m, nil
+
 	case tickMsg:
 		if m.messageUntil.Before(time.Now()) {
 			m.message = ""
@@ -225,7 +310,6 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.flash("Couldn't set volume: "+msg.err.Error(), true)
 			return m, nil
 		}
-		st.sentVol = msg.vol
 		if st.wantVol != msg.vol {
 			st.sendingVol = true
 			return m, m.sendVolume(msg.host, st.wantVol)
@@ -238,18 +322,29 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else if msg.msg != "" {
 			m.flash(msg.msg, false)
 		}
+		var cmds []tea.Cmd
 		if s := m.speakerByHost(msg.host); s != nil {
-			return m, m.fetchStatus(*s)
+			cmds = append(cmds, m.fetchStatus(*s), m.fetchExtras(s.Host))
 		}
-		return m, nil
+		if msg.rescan && msg.err == nil {
+			// Speakers take a few seconds to regroup.
+			cmds = append(cmds, tea.Tick(groupSettle, func(time.Time) tea.Msg { return rescanMsg{} }))
+		}
+		return m, tea.Batch(cmds...)
 
-	case pickerMsg:
+	case menuMsg:
 		if msg.err != nil {
 			m.flash(msg.err.Error(), true)
 			return m, nil
 		}
-		m.picker = msg.p
+		m.menu = msg.m
 		return m, nil
+	}
+
+	if m.input != nil {
+		var cmd tea.Cmd
+		m.input.field, cmd = m.input.field.Update(msg)
+		return m, cmd
 	}
 	return m, nil
 }
@@ -288,7 +383,7 @@ func (m *model) mergeSpeakers(found []wiim.Speaker, full bool) {
 			want := strings.ToLower(m.opts.Speaker)
 			for _, s := range list {
 				if strings.Contains(strings.ToLower(s.Name), want) {
-					m.selected = m.leaderOf(s).Host
+					m.selected = s.Host
 					break
 				}
 			}
@@ -304,7 +399,7 @@ func (m *model) mergeSpeakers(found []wiim.Speaker, full bool) {
 	}
 }
 
-// ---- key handling -----------------------------------------------------------
+// ---- keys -----------------------------------------------------------------------
 
 func (m *model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := k.String()
@@ -312,8 +407,22 @@ func (m *model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if key == "ctrl+c" {
 		return m, tea.Quit
 	}
-	if m.picker != nil {
-		return m.pickerKey(key)
+	if m.input != nil {
+		switch key {
+		case "esc":
+			m.input = nil
+			return m, nil
+		case "enter":
+			in := m.input
+			m.input = nil
+			return m, in.onSubmit(strings.TrimSpace(in.field.Value()))
+		}
+		var cmd tea.Cmd
+		m.input.field, cmd = m.input.field.Update(k)
+		return m, cmd
+	}
+	if m.menu != nil {
+		return m.menuKey(key)
 	}
 	if m.showHelp {
 		m.showHelp = false
@@ -321,8 +430,6 @@ func (m *model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 	}
-
-	s := m.selectedSpeaker()
 
 	switch key {
 	case "q":
@@ -332,68 +439,60 @@ func (m *model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "up", "k":
 		m.moveSelection(-1)
-		return m, nil
+		return m, m.extrasForSelection()
 	case "down", "j", "tab":
 		m.moveSelection(1)
-		return m, nil
+		return m, m.extrasForSelection()
 	case "r":
 		m.scanning = true
 		m.flash("Scanning the network…", false)
-		return m, m.discover(m.opts.Hosts, m.opts.Scan, len(m.opts.Hosts) == 0)
+		return m, m.rediscover()
 	}
 
+	s := m.selectedSpeaker()
 	if s == nil {
 		return m, nil
 	}
 	sp := *s // copy: the speaker list may be replaced while a command runs
-	s = &sp
-
-	switch key {
-	case "right", "l", "+", "=":
-		return m, m.changeVolume(s, volumeStep)
-	case "left", "h", "-", "_":
-		return m, m.changeVolume(s, -volumeStep)
-	case "shift+right", "L", "]":
-		return m, m.changeVolume(s, bigStep)
-	case "shift+left", "H", "[":
-		return m, m.changeVolume(s, -bigStep)
-	case "m":
-		st := m.state(s.Host)
-		muted := !st.status.Muted
-		st.status.Muted = muted
-		st.lastLocal = time.Now()
-		label := "Unmuted"
-		if muted {
-			label = "Muted"
-		}
-		return m, m.act(s.Host, label, func(ctx context.Context) error { return m.c.SetMute(ctx, s.Host, muted) })
-	case " ", "space", "enter":
-		st := m.state(s.Host)
-		if st.status.Playing() {
-			st.status.State = "pause"
-		} else {
-			st.status.State = "play"
-		}
-		return m, m.act(s.Host, "", func(ctx context.Context) error { return m.c.TogglePlay(ctx, s.Host) })
-	case "n", ">", ".":
-		return m, m.act(s.Host, "Next track", func(ctx context.Context) error { return m.c.Next(ctx, s.Host) })
-	case "b", "<", ",":
-		return m, m.act(s.Host, "Previous track", func(ctx context.Context) error { return m.c.Prev(ctx, s.Host) })
-	case "i":
-		return m, m.openInputPicker(s)
-	case "e":
-		return m, m.openEQPicker(s)
-	case "p":
-		return m, m.openPresetPicker(s)
+	if a := m.actionForKey(sp, key); a != nil {
+		return m, a()
 	}
 	if len(key) == 1 && key[0] >= '1' && key[0] <= '9' {
-		n := int(key[0] - '0')
-		return m, m.act(s.Host, fmt.Sprintf("Playing preset %d", n), func(ctx context.Context) error { return m.c.PlayPreset(ctx, s.Host, n) })
+		return m, m.playPreset(m.leaderOf(sp), int(key[0]-'0'))
 	}
 	return m, nil
 }
 
-func (m *model) changeVolume(s *wiim.Speaker, delta int) tea.Cmd {
+func (m *model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
+	if m.menu != nil || m.input != nil || m.showHelp {
+		return m, nil
+	}
+	s := m.selectedSpeaker()
+	switch {
+	case msg.Button == tea.MouseButtonWheelUp && msg.Action == tea.MouseActionPress && s != nil:
+		return m, m.changeVolume(*s, volumeStep)
+	case msg.Button == tea.MouseButtonWheelDown && msg.Action == tea.MouseActionPress && s != nil:
+		return m, m.changeVolume(*s, -volumeStep)
+	case msg.Button == tea.MouseButtonLeft && msg.Action == tea.MouseActionPress:
+		row := msg.Y - m.listTop
+		rows := m.rows()
+		if msg.X < m.listWidth && row >= 0 && row < len(rows) {
+			m.selected = rows[row].Host
+			return m, m.extrasForSelection()
+		}
+	}
+	return m, nil
+}
+
+func (m *model) extrasForSelection() tea.Cmd {
+	s := m.selectedSpeaker()
+	if s == nil || time.Since(m.state(s.Host).extrasFetched) < extrasEvery {
+		return nil
+	}
+	return m.fetchExtras(s.Host)
+}
+
+func (m *model) changeVolume(s wiim.Speaker, delta int) tea.Cmd {
 	st := m.state(s.Host)
 	if !st.loaded {
 		return nil
@@ -404,8 +503,7 @@ func (m *model) changeVolume(s *wiim.Speaker, delta int) tea.Cmd {
 	st.wantVol = v
 	var cmds []tea.Cmd
 	if st.status.Muted && delta > 0 {
-		st.status.Muted = false
-		cmds = append(cmds, m.act(s.Host, "", func(ctx context.Context) error { return m.c.SetMute(ctx, s.Host, false) }))
+		cmds = append(cmds, m.setMuted(s, false))
 	}
 	// Only one request at a time; when it's back, the newest level is sent.
 	if !st.sendingVol {
@@ -415,19 +513,56 @@ func (m *model) changeVolume(s *wiim.Speaker, delta int) tea.Cmd {
 	return tea.Batch(cmds...)
 }
 
+func (m *model) setMuted(s wiim.Speaker, muted bool) tea.Cmd {
+	st := m.state(s.Host)
+	st.status.Muted = muted
+	st.lastLocal = time.Now()
+	label := "Unmuted " + s.Name
+	if muted {
+		label = "Muted " + s.Name
+	}
+	if s.IsFollower() {
+		leader := m.leaderOf(s).Host
+		return m.act(s.Host, label, func(ctx context.Context) error {
+			return m.c.SetFollowerMute(ctx, leader, s.Host, muted)
+		})
+	}
+	return m.act(s.Host, label, func(ctx context.Context) error { return m.c.SetMute(ctx, s.Host, muted) })
+}
+
+// rows are the speaker list in display order: each main speaker followed by
+// its followers.
+func (m *model) rows() []wiim.Speaker {
+	var out []wiim.Speaker
+	for _, s := range m.speakers {
+		if s.IsFollower() {
+			continue
+		}
+		out = append(out, s)
+		out = append(out, m.followersOf(s)...)
+	}
+	// Followers whose main speaker wasn't found still need a row.
+	for _, s := range m.speakers {
+		if s.IsFollower() && m.leaderOf(s).Host == s.Host {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 func (m *model) moveSelection(d int) {
-	mains := m.mainSpeakers()
-	if len(mains) == 0 {
+	rows := m.rows()
+	if len(rows) == 0 {
 		return
 	}
 	i := 0
-	for j, s := range mains {
+	for j, s := range rows {
 		if s.Host == m.selected {
 			i = j
 		}
 	}
-	i = (i + d + len(mains)) % len(mains)
-	m.selected = mains[i].Host
+	i = (i + d + len(rows)) % len(rows)
+	m.selected = rows[i].Host
 }
 
 // ---- helpers ----------------------------------------------------------------
@@ -451,16 +586,6 @@ func (m *model) speakerByHost(host string) *wiim.Speaker {
 }
 
 func (m *model) selectedSpeaker() *wiim.Speaker { return m.speakerByHost(m.selected) }
-
-func (m *model) mainSpeakers() []wiim.Speaker {
-	var out []wiim.Speaker
-	for _, s := range m.speakers {
-		if !s.IsFollower() {
-			out = append(out, s)
-		}
-	}
-	return out
-}
 
 func (m *model) leaderOf(s wiim.Speaker) wiim.Speaker {
 	if !s.IsFollower() {

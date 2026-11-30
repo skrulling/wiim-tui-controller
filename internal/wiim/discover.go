@@ -16,10 +16,20 @@ type Speaker struct {
 	Name      string
 	Host      string // IPv4 address
 	Info      DeviceInfo
-	Followers []GroupMember // speakers following this one (main speakers only)
+	Group     Group // main speakers only: who follows it
+	Followers []GroupMember
 }
 
 func (s Speaker) IsFollower() bool { return s.Info.IsFollower() }
+
+// Model is a readable model name, e.g. "WiiM Sound Lite" from "WiiM_Sound_Lite_V2".
+func (s Speaker) Model() string {
+	p := strings.ReplaceAll(s.Info.Project, "_", " ")
+	for _, suffix := range []string{" V2", " V3", " V1"} {
+		p = strings.TrimSuffix(p, suffix)
+	}
+	return p
+}
 
 // Discover finds speakers via Bonjour/mDNS (service _linkplay._tcp) and,
 // optionally, at extra addresses. It then asks each one for its device info
@@ -60,7 +70,8 @@ func Discover(ctx context.Context, c *Client, timeout time.Duration, extraHosts 
 				s.Name = info.Name
 			}
 			if !info.IsFollower() {
-				s.Followers, _ = c.Followers(ctx, host)
+				s.Group, _ = c.Group(ctx, host)
+				s.Followers = s.Group.Members
 			}
 			mu.Lock()
 			speakers = append(speakers, s)

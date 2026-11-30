@@ -1,30 +1,33 @@
 # wiim
 
-A fast terminal controller for WiiM speakers. Volume, playback, inputs, EQ and
-presets for every WiiM on your network, from one screen, plus one-line commands
-for scripts.
+A fast terminal controller for WiiM speakers, in the spirit of lazygit. Volume,
+playback, groups, inputs, EQ, presets and speaker settings for every WiiM on
+your network, from one screen, plus one-line commands for scripts.
 
 ```
- ◉ WiiM                                                        3 speakers
-
- ▸ Living Room                                           ▶ Spotify   24
-   └ Living Room Right  right                                        24
-   Kitchen                                               ■ Idle      30
-
-╭──────────────────────────────────────────────────────────────────────╮
-│  Aruarian Dance                                                      │
-│  Nujabes · Samurai Champloo Music Record: Departure                  │
-│                                                                      │
-│  ▶ Playing · Spotify                                    0:57 / 4:10  │
-│  ━━━━━━━━━━━━━━━───────────────────────────────────────────────────  │
-│                                                                      │
-│  Volume ███████████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  24  │
-╰──────────────────────────────────────────────────────────────────────╯
- ←→ volume · space play/pause · m mute · ? all keys · q quit
+ ◉ WiiM                                                                         3 speakers
+╭─ 1 Speakers ─────────────────────────────╮╭─ 2 Now playing ──────────────────────────────╮
+│   Kitchen                          ■  30 ││ Anthem                                       │
+│ ▸ Living Room                      ▶  24 ││ Emancipator · Soon It Will Be Cold Enough    │
+│     └ Living Room R (right)          24 ││                                              │
+│                                          ││ ▶ Playing · Spotify · ⤮ shuffle  1:36 / 5:40 │
+│                                          ││ ━━━━━━━━━━━━━━━━──────────────────────────── │
+│                                          ││                                              │
+│                                          ││ Volume ███████████░░░░░░░░░░░░░░░░░░░░░░  24 │
+╰──────────────────────────────────────────╯╰──────────────────────────────────────────────╯
+╭─ 3 Speaker ─────────────────────────────────────────────────────────────────────────────╮
+│ Model WiiM Sound Lite     Address 192.168.0.15     Group Stereo pair main speaker       │
+│ Wi-Fi strong (-54 dBm)    Firmware 5.2.829446      Sleep timer off     Balance centre   │
+╰─────────────────────────────────────────────────────────────────────────────────────────╯
+ ←→ volume · enter actions · ? keys · space play · g group · q quit
 ```
 
 - Finds your speakers by itself. No setup, no account, no cloud.
-- Shows stereo pairs and groups, what's playing, and a live progress bar.
+- **Enter** opens every action for the selected speaker, with its shortcut key,
+  so there's nothing to memorise. The bar at the bottom shows the keys that
+  matter right now.
+- Group speakers, take them out of groups, and set each speaker's own volume.
+- Works with the mouse too: click a speaker, scroll to change the volume.
 - A single small program for macOS, Linux and Windows, with nothing else to install.
 
 ## Install
@@ -49,41 +52,77 @@ and put `wiim` somewhere on your PATH.
 
 ## Use
 
-Run `wiim` to open the controller.
+Run `wiim` to open the controller. Pick a speaker with ↑↓ (or click it), then
+press **Enter** to see everything you can do with it.
 
 | Key | Does |
 | --- | --- |
-| ↑ ↓ | Choose speaker |
-| ← → or - + | Volume down / up |
-| [ ] or H L | Volume in bigger steps |
-| m | Mute / unmute |
+| ↑ ↓ | Choose speaker (also click) |
+| ← → or - + | Volume (also mouse scroll) |
+| [ ] | Volume in bigger steps |
+| enter | All actions for the speaker |
 | space | Play / pause |
 | n b | Next / previous track |
-| 1–9 | Play preset |
-| p | List presets |
-| i | Switch input (Wi-Fi, Bluetooth, line-in, optical, USB) |
-| e | EQ preset |
+| , . | Back / forward 10 seconds |
+| s R | Shuffle / repeat (off → all → one) |
+| m | Mute |
+| g | Join another speaker's group |
+| a | Add a speaker to this group |
+| u | Ungroup, or remove a speaker from its group |
+| i e B | Input · EQ · balance |
+| p 1–9 | Presets |
+| z | Sleep timer |
+| c | Rename |
 | r | Scan for speakers again |
 | ? | All keys |
 | q | Quit |
 
-In a stereo pair or group, the main speaker is the one you control; the others
-follow it and are listed underneath.
+The **Enter** menu also has the status light and restarting the speaker.
+Anything that interrupts playback asks first.
+
+### Groups
+
+The main speaker of a group is listed first, with the speakers following it
+underneath. Playback controls always go to the main speaker; volume and mute
+work per speaker, so you can balance a group room by room.
+
+- **Join a group:** select a speaker, press `g`, pick the speaker to follow.
+- **Build a group from the main speaker:** select it, press `a`, pick a speaker to add.
+- **Leave:** select a follower and press `u`. On a main speaker, `u` ungroups everyone.
+
+**Stereo pairs** (two speakers as left and right) can only be created in the
+WiiM Home app. You can take a stereo pair apart here, and `wiim` warns you
+first, but you'll need the WiiM Home app to pair them again.
+
+> Grouping uses commands that aren't in WiiM's official documentation. They
+> come from the WiiM community and are tested against simulated speakers, not
+> yet on every model. If something doesn't work on yours, please open an issue.
 
 ### Commands
 
 ```bash
 wiim list                    # speakers, volume and state
 wiim status                  # what's playing
-wiim vol                     # current volume
-wiim vol 30                  # set volume
-wiim vol +5                  # change volume
+wiim vol 30 | +5 | -5        # set or change volume (wiim vol shows it)
 wiim mute / wiim unmute
 wiim play / pause / toggle / next / prev
+wiim seek 1:30 | +10 | -10   # jump, or forward / back in seconds
+wiim shuffle on|off
+wiim repeat off|all|one
 wiim input bluetooth         # wifi, bluetooth, line-in, optical, udisk
-wiim eq                      # list EQ presets
-wiim eq "Bass Booster"       # or: wiim eq off
-wiim preset 3                # play preset 3 (wiim preset lists them)
+wiim eq "Bass Booster"       # wiim eq lists presets; wiim eq off
+wiim preset 3                # wiim preset lists them
+
+wiim groups                  # show groups
+wiim -s kitchen join "living room"   # kitchen plays what living room plays
+wiim -s kitchen leave
+wiim -s "living room" ungroup
+
+wiim sleep 30 | off          # sleep timer in minutes
+wiim -s kitchen rename "Kitchen speaker"
+wiim balance -0.5            # -1 left … 0 centre … 1 right
+wiim light on|off            # status light
+wiim reboot
 ```
 
 Options:
@@ -115,7 +154,10 @@ It finds speakers with mDNS (`_linkplay._tcp`) and reads each one's role in a
 group from `getStatusEx`. The speakers use a self-signed certificate, so
 certificate checks are skipped for these local requests.
 
-Groups use `multiroom:getSlaveList`, which isn't in the official documentation.
+Grouping (`multiroom:*`, `ConnectMasterAp:JoinGroupMaster`), balance and the
+status light aren't in the official documentation; they come from the WiiM
+community. Renaming takes plain text (older LinkPlay docs say hex, but current
+firmware stores the text as given).
 
 Built with Go, [Bubble Tea](https://github.com/charmbracelet/bubbletea) and
 [Lip Gloss](https://github.com/charmbracelet/lipgloss).
@@ -129,7 +171,7 @@ that makes your keyboard's volume keys control a WiiM speaker.
 
 ```bash
 go run ./cmd/wiim           # run the controller
-go test ./...               # tests (no speakers needed)
+go test ./...               # tests: use simulated speakers (internal/wiimtest)
 ```
 
 Releases are built by GoReleaser when a `v*` tag is pushed.

@@ -37,7 +37,7 @@ func NewClient() *Client {
 func (c *Client) Command(ctx context.Context, host, cmd string) ([]byte, error) {
 	// The API expects ':' literally, so only escape what can't go in a URL
 	// (e.g. spaces in EQ names like "Bass Booster").
-	esc := strings.NewReplacer(" ", "%20", "&", "%26", "#", "%23", "+", "%2B")
+	esc := strings.NewReplacer(" ", "%20", "&", "%26", "#", "%23", "+", "%2B", "%", "%25", "\"", "%22", "<", "%3C", ">", "%3E")
 	u := "https://" + host + "/httpapi.asp?command=" + esc.Replace(cmd)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
@@ -129,6 +129,7 @@ type rawStatus struct {
 type Status struct {
 	State    string        // stop, play, loading, pause
 	Mode     int           // source, see SourceName
+	Loop     int           // shuffle/repeat, see PlayMode
 	Channel  int           // 0 stereo, 1 left, 2 right
 	Volume   int           // 0–100
 	Muted    bool          //
@@ -150,6 +151,7 @@ func (c *Client) Status(ctx context.Context, host string) (Status, error) {
 	return Status{
 		State:    r.Status,
 		Mode:     atoi(r.Mode),
+		Loop:     atoi(r.Loop),
 		Channel:  atoi(r.Ch),
 		Volume:   atoi(r.Vol),
 		Muted:    r.Mute == "1",
@@ -244,20 +246,26 @@ type GroupMember struct {
 	Mute   int    `json:"mute"`
 }
 
-// Followers lists the speakers following this one (multiroom:getSlaveList,
-// not in the official docs).
-func (c *Client) Followers(ctx context.Context, host string) ([]GroupMember, error) {
-	var r struct {
-		Slaves    int           `json:"slaves"`
-		SlaveList []GroupMember `json:"slave_list"`
+// Group is what a main speaker reports about its followers
+// (multiroom:getSlaveList, not in the official docs).
+type Group struct {
+	// Type is 2 for a stereo pair on current firmware; other values are
+	// ordinary multiroom groups or none (-1).
+	Type    int           `json:"group_type"`
+	Members []GroupMember `json:"slave_list"`
+}
+
+func (g Group) IsStereoPair() bool { return g.Type == 2 && len(g.Members) > 0 }
+
+func (c *Client) Group(ctx context.Context, host string) (Group, error) {
+	var g Group
+	if err := c.commandJSON(ctx, host, "multiroom:getSlaveList", &g); err != nil {
+		return Group{}, err
 	}
-	if err := c.commandJSON(ctx, host, "multiroom:getSlaveList", &r); err != nil {
-		return nil, err
+	for i := range g.Members {
+		g.Members[i].UUID = strings.ToUpper(g.Members[i].UUID)
 	}
-	for i := range r.SlaveList {
-		r.SlaveList[i].UUID = strings.ToUpper(r.SlaveList[i].UUID)
-	}
-	return r.SlaveList, nil
+	return g, nil
 }
 
 // ---- Control ----------------------------------------------------------------
@@ -310,14 +318,6 @@ func (c *Client) EQList(ctx context.Context, host string) ([]string, error) {
 	var list []string
 	err := c.commandJSON(ctx, host, "EQGetList", &list)
 	return list, err
-}
-
-func (c *Client) EQEnabled(ctx context.Context, host string) (bool, error) {
-	var r struct {
-		EQStat string `json:"EQStat"`
-	}
-	err := c.commandJSON(ctx, host, "EQGetStat", &r)
-	return strings.EqualFold(r.EQStat, "On"), err
 }
 
 func (c *Client) EQLoad(ctx context.Context, host, name string) error {

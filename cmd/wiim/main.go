@@ -29,9 +29,25 @@ Usage:
   wiim vol 30|+5|-5        set or change the volume
   wiim mute | unmute
   wiim play | pause | toggle | next | prev
+  wiim seek 1:30|+10|-10   jump to a position, or forward/back in seconds
+  wiim shuffle on|off
+  wiim repeat off|all|one
   wiim input [NAME]        list inputs, or switch (wifi, bluetooth, line-in, optical, udisk)
   wiim eq [NAME|off]       list EQ presets, or set one
   wiim preset [N]          list presets, or play preset N
+
+Groups:
+  wiim groups              show groups
+  wiim join MAIN           make the speaker (-s) play what MAIN plays
+  wiim leave               take the speaker (-s) out of its group
+  wiim ungroup             split the group the speaker (-s) is in
+
+Speaker settings:
+  wiim sleep [MIN|off]     show or set the sleep timer
+  wiim rename NAME
+  wiim balance [-1..1]     show or set left/right balance
+  wiim light on|off        status light
+  wiim reboot
   wiim version
 
 Options:
@@ -274,6 +290,132 @@ func runCommand(c *wiim.Client, o options) error {
 	case "prev", "previous":
 		return c.Prev(ctx, leader.Host)
 
+	case "seek":
+		if len(args) == 0 {
+			return errors.New("usage: wiim seek 1:30 | +10 | -10")
+		}
+		st, err := c.Status(ctx, leader.Host)
+		if err != nil {
+			return err
+		}
+		pos, err := parsePosition(args[0], st.Position)
+		if err != nil {
+			return err
+		}
+		return c.Seek(ctx, leader.Host, pos)
+
+	case "shuffle", "repeat":
+		st, err := c.Status(ctx, leader.Host)
+		if err != nil {
+			return err
+		}
+		shuffle, repeat := wiim.PlayMode(st.Loop)
+		if len(args) == 0 {
+			if cmd == "shuffle" {
+				fmt.Println(onOff(shuffle))
+			} else {
+				fmt.Println(repeat)
+			}
+			return nil
+		}
+		v := strings.ToLower(args[0])
+		if cmd == "shuffle" {
+			if v != "on" && v != "off" {
+				return errors.New("usage: wiim shuffle on|off")
+			}
+			shuffle = v == "on"
+		} else {
+			if v != wiim.RepeatOff && v != wiim.RepeatAll && v != wiim.RepeatOne {
+				return errors.New("usage: wiim repeat off|all|one")
+			}
+			repeat = v
+		}
+		return c.SetPlayMode(ctx, leader.Host, shuffle, repeat)
+
+	case "groups", "group":
+		return printGroups(sp)
+
+	case "join":
+		if len(args) == 0 {
+			return errors.New("usage: wiim -s SPEAKER join MAIN")
+		}
+		main := pick(sp, strings.Join(args, " "))
+		if main == nil {
+			return fmt.Errorf("no speaker matching %q", strings.Join(args, " "))
+		}
+		if main.Host == s.Host {
+			return errors.New("a speaker can't join itself; pick it with -s and name another speaker")
+		}
+		if err := c.JoinGroup(ctx, s.Host, main.Host); err != nil {
+			return err
+		}
+		fmt.Printf("%s joined %s\n", s.Name, main.Name)
+		return nil
+
+	case "leave":
+		if !s.IsFollower() || leader.Host == s.Host {
+			return fmt.Errorf("%s isn't following another speaker", s.Name)
+		}
+		return c.RemoveFromGroup(ctx, leader.Host, s.Host)
+
+	case "ungroup":
+		if len(leader.Followers) == 0 {
+			return fmt.Errorf("%s isn't in a group", s.Name)
+		}
+		return c.Ungroup(ctx, leader.Host)
+
+	case "sleep":
+		if len(args) == 0 {
+			d, err := c.SleepTimer(ctx, s.Host)
+			if err != nil {
+				return err
+			}
+			if d == 0 {
+				fmt.Println("off")
+			} else {
+				fmt.Println(d.Round(time.Minute))
+			}
+			return nil
+		}
+		if strings.EqualFold(args[0], "off") {
+			return c.SetSleepTimer(ctx, s.Host, 0)
+		}
+		min, err := strconv.Atoi(args[0])
+		if err != nil || min <= 0 {
+			return errors.New("usage: wiim sleep MINUTES|off")
+		}
+		return c.SetSleepTimer(ctx, s.Host, time.Duration(min)*time.Minute)
+
+	case "rename":
+		if len(args) == 0 {
+			return errors.New("usage: wiim -s SPEAKER rename NEW NAME")
+		}
+		return c.Rename(ctx, s.Host, strings.Join(args, " "))
+
+	case "balance":
+		if len(args) == 0 {
+			b, err := c.Balance(ctx, s.Host)
+			if err != nil {
+				return err
+			}
+			fmt.Println(b)
+			return nil
+		}
+		b, err := strconv.ParseFloat(args[0], 64)
+		if err != nil || b < -1 || b > 1 {
+			return errors.New("balance is a number from -1 (left) to 1 (right)")
+		}
+		return c.SetBalance(ctx, s.Host, b)
+
+	case "light":
+		if len(args) == 0 || (args[0] != "on" && args[0] != "off") {
+			return errors.New("usage: wiim light on|off")
+		}
+		return c.SetStatusLight(ctx, s.Host, args[0] == "on")
+
+	case "reboot", "restart":
+		return c.Reboot(ctx, s.Host)
+
 	case "input":
 		if len(args) == 0 {
 			for _, in := range wiim.Inputs {
@@ -360,6 +502,57 @@ func printList(ctx context.Context, c *wiim.Client, sp []wiim.Speaker, asJSON bo
 		fmt.Printf("%-28s %-15s vol %3d%s  %s\n", indent+r.Name, r.Host, r.Volume, mute, r.State)
 	}
 	return nil
+}
+
+func printGroups(sp []wiim.Speaker) error {
+	found := false
+	for _, s := range sp {
+		if s.IsFollower() || len(s.Followers) == 0 {
+			continue
+		}
+		found = true
+		kind := "group"
+		if s.Group.IsStereoPair() {
+			kind = "stereo pair"
+		}
+		var names []string
+		for _, f := range s.Followers {
+			names = append(names, f.Name)
+		}
+		fmt.Printf("%s (%s): %s + %s\n", s.Name, kind, s.Name, strings.Join(names, ", "))
+	}
+	if !found {
+		fmt.Println("No groups. Every speaker plays on its own.")
+	}
+	return nil
+}
+
+// parsePosition reads "1:30", "90", "+10" or "-10" (seconds).
+func parsePosition(arg string, current time.Duration) (time.Duration, error) {
+	bad := errors.New("position is m:ss, seconds, or +N / -N seconds")
+	if strings.HasPrefix(arg, "+") || strings.HasPrefix(arg, "-") {
+		n, err := strconv.Atoi(arg)
+		if err != nil {
+			return 0, bad
+		}
+		return max(0, current+time.Duration(n)*time.Second), nil
+	}
+	var secs int
+	for _, part := range strings.Split(arg, ":") {
+		n, err := strconv.Atoi(part)
+		if err != nil || n < 0 {
+			return 0, bad
+		}
+		secs = secs*60 + n
+	}
+	return time.Duration(secs) * time.Second, nil
+}
+
+func onOff(b bool) string {
+	if b {
+		return "on"
+	}
+	return "off"
 }
 
 func printStatus(ctx context.Context, c *wiim.Client, s, leader *wiim.Speaker, asJSON bool) error {
