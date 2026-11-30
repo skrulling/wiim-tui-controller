@@ -64,17 +64,41 @@ type model struct {
 	scanning bool
 
 	// At most one of these pop-ups is open.
-	menu     *menu
-	input    *prompt
-	showHelp bool
+	menu  *menu
+	input *prompt
 
 	message      string
 	messageIsErr bool
 	messageUntil time.Time
 
+	focus         int // focused panel (panelSpeakers, …)
+	settingCursor int // selected row in the Settings panel
+
 	width, height int
-	listTop       int // screen row of the first speaker row (for mouse clicks)
-	listWidth     int
+	panelRects    [panelCount]rect // where each panel was drawn (for the mouse)
+	footerY       int              // screen row of the key bar
+	footerHits    []footerHit      // clickable key hints in it
+}
+
+// footerHit is a clickable key hint in the bottom bar (btop-style).
+type footerHit struct {
+	x0, x1 int
+	press  string // key to press when clicked
+}
+
+// keyMsg turns a key name back into a key press (for clickable hints).
+func keyMsg(k string) tea.KeyMsg {
+	switch k {
+	case "enter":
+		return tea.KeyMsg{Type: tea.KeyEnter}
+	case "tab":
+		return tea.KeyMsg{Type: tea.KeyTab}
+	case "esc":
+		return tea.KeyMsg{Type: tea.KeyEsc}
+	case "space":
+		return tea.KeyMsg{Type: tea.KeySpace, Runes: []rune(" ")}
+	}
+	return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)}
 }
 
 type prompt struct {
@@ -424,25 +448,25 @@ func (m *model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.menu != nil {
 		return m.menuKey(key)
 	}
-	if m.showHelp {
-		m.showHelp = false
-		if key != "q" {
-			return m, nil
-		}
-	}
 
 	switch key {
 	case "q":
 		return m, tea.Quit
 	case "?":
-		m.showHelp = true
+		m.openKeysMenu()
 		return m, nil
-	case "up", "k":
-		m.moveSelection(-1)
-		return m, m.extrasForSelection()
-	case "down", "j", "tab":
-		m.moveSelection(1)
-		return m, m.extrasForSelection()
+	case "esc":
+		m.focus = panelSpeakers
+		return m, nil
+	case "1", "2", "3":
+		m.focus = int(key[0] - '1')
+		return m, nil
+	case "tab", "right", "l":
+		m.focusPanel(1)
+		return m, nil
+	case "shift+tab", "left", "h":
+		m.focusPanel(-1)
+		return m, nil
 	case "r":
 		m.scanning = true
 		m.flash("Scanning the network…", false)
@@ -454,17 +478,25 @@ func (m *model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	sp := *s // copy: the speaker list may be replaced while a command runs
+	if cmd, ok := m.panelKey(sp, key); ok {
+		return m, cmd
+	}
 	if a := m.actionForKey(sp, key); a != nil {
 		return m, a()
-	}
-	if len(key) == 1 && key[0] >= '1' && key[0] <= '9' {
-		return m, m.playPreset(m.leaderOf(sp), int(key[0]-'0'))
 	}
 	return m, nil
 }
 
 func (m *model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
-	if m.menu != nil || m.input != nil || m.showHelp {
+	if m.menu != nil || m.input != nil {
+		return m, nil
+	}
+	if msg.Button == tea.MouseButtonLeft && msg.Action == tea.MouseActionPress && msg.Y == m.footerY {
+		for _, h := range m.footerHits {
+			if msg.X >= h.x0 && msg.X < h.x1 {
+				return m.handleKey(keyMsg(h.press))
+			}
+		}
 		return m, nil
 	}
 	s := m.selectedSpeaker()
@@ -474,11 +506,24 @@ func (m *model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	case msg.Button == tea.MouseButtonWheelDown && msg.Action == tea.MouseActionPress && s != nil:
 		return m, m.changeVolume(*s, -volumeStep)
 	case msg.Button == tea.MouseButtonLeft && msg.Action == tea.MouseActionPress:
-		row := msg.Y - m.listTop
-		rows := m.rows()
-		if msg.X < m.listWidth && row >= 0 && row < len(rows) {
-			m.selected = rows[row].Host
-			return m, m.extrasForSelection()
+		for p, r := range m.panelRects {
+			if !r.contains(msg.X, msg.Y) {
+				continue
+			}
+			m.focus = p
+			row := msg.Y - r.y - 1 // inside the top border
+			switch p {
+			case panelSpeakers:
+				if rows := m.rows(); row >= 0 && row < len(rows) {
+					m.selected = rows[row].Host
+					return m, m.extrasForSelection()
+				}
+			case panelSettings:
+				if s != nil && row >= 0 && row < len(m.settings(*s)) {
+					m.settingCursor = row
+				}
+			}
+			return m, nil
 		}
 	}
 	return m, nil

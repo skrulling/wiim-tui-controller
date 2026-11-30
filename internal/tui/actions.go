@@ -115,16 +115,14 @@ func (m *model) actions(s wiim.Speaker) []action {
 // actionForKey maps a key to an action for the selected speaker.
 func (m *model) actionForKey(s wiim.Speaker, key string) func() tea.Cmd {
 	switch key {
-	case "right", "l", "+", "=":
+	case "+", "=":
 		return func() tea.Cmd { return m.changeVolume(s, volumeStep) }
-	case "left", "h", "-", "_":
+	case "-", "_":
 		return func() tea.Cmd { return m.changeVolume(s, -volumeStep) }
-	case "shift+right", "]", "}":
+	case "]", "}":
 		return func() tea.Cmd { return m.changeVolume(s, bigStep) }
-	case "shift+left", "[", "{":
+	case "[", "{":
 		return func() tea.Cmd { return m.changeVolume(s, -bigStep) }
-	case "enter":
-		return func() tea.Cmd { m.openActions(s); return nil }
 	case " ":
 		key = "space"
 	}

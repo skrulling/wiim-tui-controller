@@ -127,7 +127,7 @@ func TestGroupingFlows(t *testing.T) {
 
 	h.expectRows("Kitchen", "Living Room", "└Living Room R")
 	h.selectName("Living Room")
-	h.expectView("1 Speakers", "2 Now playing", "Test Song", "Stereo pair main speaker")
+	h.expectView("1 Speakers", "2 Player", "Test Song", "Stereo pair main speaker")
 
 	// Kitchen joins the living room group.
 	h.selectName("Kitchen")
@@ -143,7 +143,7 @@ func TestGroupingFlows(t *testing.T) {
 
 	// A follower's own volume goes through the main speaker.
 	h.selectName("Kitchen")
-	h.key("right", "right")
+	h.key("+", "+")
 	if v := c.Get("Kitchen").Volume; v != 24 {
 		t.Fatalf("Kitchen volume = %d, want 24", v)
 	}
@@ -218,6 +218,117 @@ func TestSpeakerSettings(t *testing.T) {
 	h.key("m")
 	if !k.Muted || h.m.menu != nil {
 		t.Fatal("m inside the menu didn't mute and close it")
+	}
+}
+
+func TestPanels(t *testing.T) {
+	c := wiimtest.New(t, "Kitchen", "Office")
+	h := newHarness(t, c)
+	h.selectName("Kitchen")
+	k := c.Get("Kitchen")
+	h.expectView("←→ panels", "? keys")
+
+	// → and ← move between panels (lazygit), wrapping around.
+	h.key("right")
+	if h.m.focus != panelPlayer {
+		t.Fatalf("→: focus = %d, want player", h.m.focus)
+	}
+	h.key("left", "left")
+	if h.m.focus != panelSettings {
+		t.Fatalf("← ←: focus = %d, want settings (wrapped)", h.m.focus)
+	}
+	h.key("esc")
+	if h.m.focus != panelSpeakers {
+		t.Fatalf("esc: focus = %d, want speakers", h.m.focus)
+	}
+
+	// 2 → Player: enter plays, ↑ is volume, . seeks forward.
+	h.key("2")
+	h.expectView("enter play/pause", ",/. seek")
+	h.key("enter")
+	if k.State != "play" {
+		t.Fatalf("enter in player: state = %s", k.State)
+	}
+	h.key("up")
+	if k.Volume != 22 {
+		t.Fatalf("↑ in player: volume = %d, want 22", k.Volume)
+	}
+	before := len(c.Log)
+	h.key(".")
+	if !strings.Contains(strings.Join(c.Log[before:], "|"), "setPlayerCmd:seek:70") {
+		t.Fatalf(". didn't seek to 70 s: %v", c.Log[before:])
+	}
+
+	// 3 → Settings: ↓ to Sleep timer, enter opens the choices, pick 15 min.
+	h.key("3")
+	h.expectView("3 Settings · Kitchen", "Sleep timer", "Model")
+	for h.m.settings(*h.m.selectedSpeaker())[h.m.settingCursor].label != "Sleep timer" {
+		h.key("down")
+	}
+	h.key("enter")
+	h.expectView("Sleep timer", "15 min")
+	h.key("down", "enter")
+	if k.Shutdown != 900 {
+		t.Fatalf("sleep timer: %d s, want 900", k.Shutdown)
+	}
+
+	// ? lists the keys for this panel and runs the chosen one.
+	h.key("?")
+	h.expectView("Keys · Settings", "Change sleep timer")
+	var labels []string
+	for _, it := range h.m.menu.items {
+		labels = append(labels, it.label)
+	}
+	for _, want := range []string{"Go to Player", "Join another speaker's group…", "Quit"} {
+		if !strings.Contains(strings.Join(labels, "|"), want) {
+			t.Fatalf("? menu is missing %q", want)
+		}
+	}
+	for h.m.menu.items[h.m.menu.cursor].label != "Louder" {
+		h.key("down")
+	}
+	h.key("enter")
+	if k.Volume != 24 || h.m.menu != nil {
+		t.Fatalf("? menu → Louder: volume %d, menu open %v", k.Volume, h.m.menu != nil)
+	}
+
+	// Tab cycles to Speakers, where ↓ picks the next speaker.
+	h.key("tab")
+	if h.m.focus != panelSpeakers {
+		t.Fatalf("tab: focus = %d", h.m.focus)
+	}
+	h.key("down")
+	if h.m.selectedSpeaker().Name != "Office" {
+		t.Fatalf("↓ in speakers selected %s", h.m.selectedSpeaker().Name)
+	}
+
+	// Clicking a panel focuses it; clicking a speaker row selects it.
+	h.m.View()
+	r := h.m.panelRects[panelPlayer]
+	h.m.Update(tea.MouseMsg{X: r.x + 3, Y: r.y + 2, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	if h.m.focus != panelPlayer {
+		t.Fatal("click didn't focus the player")
+	}
+	r = h.m.panelRects[panelSpeakers]
+	h.m.Update(tea.MouseMsg{X: r.x + 3, Y: r.y + 1, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	if h.m.focus != panelSpeakers || h.m.selectedSpeaker().Name != "Kitchen" {
+		t.Fatalf("click on first row: focus %d, selected %s", h.m.focus, h.m.selectedSpeaker().Name)
+	}
+
+	// Clicking "? keys" in the bottom bar opens the key menu.
+	h.m.View()
+	var hit *footerHit
+	for i := range h.m.footerHits {
+		if h.m.footerHits[i].press == "?" {
+			hit = &h.m.footerHits[i]
+		}
+	}
+	if hit == nil {
+		t.Fatal("no clickable ? hint")
+	}
+	h.m.Update(tea.MouseMsg{X: hit.x0, Y: h.m.footerY, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	if h.m.menu == nil || !strings.HasPrefix(h.m.menu.title, "Keys") {
+		t.Fatal("clicking ? keys didn't open the key menu")
 	}
 }
 

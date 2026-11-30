@@ -39,11 +39,20 @@ func (m *model) View() string {
 	w = min(w, 130)
 
 	var b strings.Builder
-	right := fmt.Sprintf("%d speaker%s", len(m.speakers), plural(len(m.speakers)))
+	// The top line shows the latest confirmation or error, so the key bar at
+	// the bottom never disappears.
+	right := subtleSt.Render(fmt.Sprintf("%d speaker%s", len(m.speakers), plural(len(m.speakers))))
 	if m.scanning {
-		right = "scanning…"
+		right = subtleSt.Render("scanning…")
 	}
-	header := titleSt.Render("◉ WiiM") + strings.Repeat(" ", max(1, w-lipgloss.Width(right)-8)) + subtleSt.Render(right)
+	if m.message != "" && time.Now().Before(m.messageUntil) {
+		if m.messageIsErr {
+			right = errSt.Render("✕ " + truncate(m.message, w-12))
+		} else {
+			right = okSt.Render("✓ " + truncate(m.message, w-12))
+		}
+	}
+	header := titleSt.Render("◉ WiiM") + strings.Repeat(" ", max(1, w-lipgloss.Width(right)-8)) + right
 	b.WriteString(" " + header + "\n")
 
 	if len(m.speakers) == 0 {
@@ -55,28 +64,32 @@ func (m *model) View() string {
 				"Make sure this computer is on the same network, then press r to scan\nagain, or start with --host <speaker IP>.")
 		}
 		b.WriteString(box("Speakers", body, w, true) + "\n")
-		b.WriteString(m.footer(w))
+		m.writeFooter(&b, w)
 		return b.String()
 	}
 
-	// Top: speakers and now playing, side by side when there's room.
-	m.listTop = 2
+	// Top: speakers and player, side by side when there's room.
 	sel := m.selectedSpeaker()
+	title := func(p int) string { return fmt.Sprintf("%d %s", p+1, panelNames[p]) }
 	var top string
 	if w >= 90 {
 		lw := max(34, w*2/5)
-		m.listWidth = lw
 		list := m.listBody(lw - 4)
 		np := m.nowPlayingBody(sel, w-lw-4)
 		h := max(lipgloss.Height(list), lipgloss.Height(np))
 		top = lipgloss.JoinHorizontal(lipgloss.Top,
-			box("1 Speakers", padHeight(list, h), lw, true),
-			box("2 Now playing", padHeight(np, h), w-lw, false))
+			box(title(panelSpeakers), padHeight(list, h), lw, m.focus == panelSpeakers),
+			box(title(panelPlayer), padHeight(np, h), w-lw, m.focus == panelPlayer))
+		m.panelRects[panelSpeakers] = rect{0, 1, lw, h + 2}
+		m.panelRects[panelPlayer] = rect{lw, 1, w - lw, h + 2}
 	} else {
-		m.listWidth = w
-		top = box("1 Speakers", m.listBody(w-4), w, true) + "\n" +
-			box("2 Now playing", m.nowPlayingBody(sel, w-4), w, false)
+		list := box(title(panelSpeakers), m.listBody(w-4), w, m.focus == panelSpeakers)
+		np := box(title(panelPlayer), m.nowPlayingBody(sel, w-4), w, m.focus == panelPlayer)
+		top = list + "\n" + np
+		m.panelRects[panelSpeakers] = rect{0, 1, w, lipgloss.Height(list)}
+		m.panelRects[panelPlayer] = rect{0, 1 + lipgloss.Height(list), w, lipgloss.Height(np)}
 	}
+	m.panelRects[panelSettings] = rect{}
 
 	// A long menu gets the whole screen rather than scrolling in a sliver.
 	if m.menu != nil {
@@ -87,27 +100,27 @@ func (m *model) View() string {
 		avail := screenH - 1 - lipgloss.Height(top) - 1
 		if need := m.menu.height(); need > avail && need > 12 {
 			b.WriteString(m.menuView(w, screenH-2) + "\n")
-			b.WriteString(m.footer(w))
+			m.writeFooter(&b, w)
 			return b.String()
 		}
 		b.WriteString(top + "\n")
 		b.WriteString(m.menuView(w, avail) + "\n")
-		b.WriteString(m.footer(w))
+		m.writeFooter(&b, w)
 		return b.String()
 	}
 	b.WriteString(top + "\n")
 
-	// Bottom: a pop-up if one is open, otherwise the speaker's details.
+	// Bottom: a pop-up if one is open, otherwise the Settings panel.
 	switch {
 	case m.input != nil:
 		b.WriteString(box(m.input.title, m.input.field.View()+"\n\n"+subtleSt.Render("enter save · esc cancel"), w, true) + "\n")
-	case m.showHelp:
-		b.WriteString(m.helpView(w) + "\n")
 	case sel != nil:
-		b.WriteString(box("3 Speaker", m.deviceBody(*sel, w-4), w, false) + "\n")
+		settings := box(title(panelSettings)+" · "+sel.Name, m.settingsBody(*sel, w-4), w, m.focus == panelSettings)
+		m.panelRects[panelSettings] = rect{0, 1 + lipgloss.Height(top), w, lipgloss.Height(settings)}
+		b.WriteString(settings + "\n")
 	}
 
-	b.WriteString(m.footer(w))
+	m.writeFooter(&b, w)
 	return b.String()
 }
 
@@ -217,57 +230,6 @@ func (m *model) nowPlayingBody(sel *wiim.Speaker, w int) string {
 	return strings.Join(lines, "\n")
 }
 
-func (m *model) deviceBody(s wiim.Speaker, w int) string {
-	st := m.state(s.Host)
-	leader := m.leaderOf(s)
-
-	role := "Plays on its own"
-	switch {
-	case s.IsFollower() && leader.Host != s.Host:
-		role = "Follows " + leader.Name
-		if leader.Group.IsStereoPair() {
-			role = "Stereo pair with " + leader.Name
-		}
-	case s.Group.IsStereoPair():
-		role = "Stereo pair main speaker"
-	case len(s.Followers) > 0:
-		role = fmt.Sprintf("Leads a group of %d", len(s.Followers)+1)
-	}
-
-	field := func(k, v string) string { return subtleSt.Render(k+" ") + v }
-	items := []string{
-		field("Model", s.Model()),
-		field("Address", s.Host),
-		field("Group", role),
-		field("Wi-Fi", wifiText(s.Info.RSSI)),
-		field("Firmware", strings.TrimPrefix(s.Info.Firmware, "Linkplay.")),
-	}
-	if st.extrasLoaded {
-		sleep := "off"
-		if st.sleep > 0 {
-			sleep = warnSt.Render(shortDuration(st.sleep) + " left")
-		}
-		items = append(items, field("Sleep timer", sleep), field("Balance", balanceText(st.balance)))
-	}
-
-	// Lay the fields out in as many columns as fit.
-	colW := 0
-	for _, it := range items {
-		colW = max(colW, lipgloss.Width(it))
-	}
-	colW += 3
-	cols := max(1, w/colW)
-	var lines []string
-	for i := 0; i < len(items); i += cols {
-		var row []string
-		for j := i; j < i+cols && j < len(items); j++ {
-			row = append(row, pad(items[j], colW))
-		}
-		lines = append(lines, strings.TrimRight(strings.Join(row, ""), " "))
-	}
-	return strings.Join(lines, "\n")
-}
-
 // height is how many screen lines the menu needs without scrolling.
 func (mn *menu) height() int {
 	h := len(mn.items) + 4 // borders, blank line, hint line
@@ -322,84 +284,70 @@ func (m *model) menuView(w, lines int) string {
 	return box(mn.title, strings.Join(out, "\n"), inner+4, true)
 }
 
-func (m *model) helpView(w int) string {
-	rows := [][2]string{
-		{"↑ ↓  j k", "choose speaker (also click)"},
-		{"← →  - +", "volume (also scroll)"},
-		{"[ ]", "volume in bigger steps"},
-		{"enter", "all actions for the speaker"},
-		{"space", "play / pause"},
-		{"n  b", "next / previous track"},
-		{",  .", "back / forward 10 seconds"},
-		{"s  R", "shuffle / repeat"},
-		{"m", "mute"},
-		{"g", "join another speaker's group"},
-		{"a", "add a speaker to this group"},
-		{"u", "ungroup / remove from group"},
-		{"i  e  B", "input · EQ · balance"},
-		{"p  1–9", "presets"},
-		{"z", "sleep timer"},
-		{"c", "rename"},
-		{"r", "scan for speakers again"},
-		{"q", "quit"},
-	}
-	inner := min(w-4, 60)
-	half := (len(rows) + 1) / 2
-	var lines []string
-	for i := 0; i < half; i++ {
-		left := keySt.Render(pad(rows[i][0], 10)) + rows[i][1]
-		line := left
-		if j := i + half; j < len(rows) && inner >= 58 {
-			line = pad(left, 31) + keySt.Render(pad(rows[j][0], 9)) + rows[j][1]
-		}
-		lines = append(lines, line)
-	}
-	if inner < 58 {
-		for _, r := range rows[half:] {
-			lines = append(lines, keySt.Render(pad(r[0], 10))+r[1])
-		}
-	}
-	lines = append(lines, "", subtleSt.Render("press any key to close"))
-	return box("Keys", strings.Join(lines, "\n"), inner+4, true)
+type keyHint struct {
+	key, label string
+	press      string // key sent when the hint is clicked ("" = not clickable)
 }
 
-func (m *model) footer(w int) string {
-	if m.message != "" && time.Now().Before(m.messageUntil) {
-		if m.messageIsErr {
-			return " " + errSt.Render("✕ "+truncate(m.message, w-3))
-		}
-		return " " + okSt.Render("✓ "+truncate(m.message, w-3))
-	}
-	var keys []string
+// writeFooter adds the key bar and remembers where its hints are, so they
+// can be clicked (btop-style).
+func (m *model) writeFooter(b *strings.Builder, w int) {
+	m.footerY = strings.Count(b.String(), "\n")
+	m.footerHits = nil
+
+	var keys, tail []keyHint
 	switch {
 	case m.input != nil:
-		keys = []string{"enter save", "esc cancel"}
+		keys = []keyHint{{"enter", "save", "enter"}, {"esc", "cancel", "esc"}}
 	case m.menu != nil:
-		keys = []string{"↑↓ choose", "enter select", "esc close"}
+		keys = []keyHint{{"↑↓", "choose", ""}, {"enter", "select", "enter"}, {"esc", "close", "esc"}}
 	default:
-		// Most useful first: narrow terminals show as many as fit.
-		keys = []string{"←→ volume", "enter actions", "? keys", "space play"}
-		if s := m.selectedSpeaker(); s != nil {
-			if s.IsFollower() {
-				keys = append(keys, "u remove from group")
-			} else if len(m.otherMains(*s)) > 0 {
-				keys = append(keys, "g group")
+		// The focused panel's keys first, most useful first.
+		switch m.focus {
+		case panelSpeakers:
+			keys = []keyHint{{"↑↓", "speaker", ""}, {"enter", "actions", "enter"}, {"space", "play", "space"}, {"+/-", "volume", ""}}
+			if s := m.selectedSpeaker(); s != nil && !s.IsFollower() && len(m.otherMains(*s)) > 0 {
+				keys = append(keys, keyHint{"g", "group", "g"})
 			}
+		case panelPlayer:
+			keys = []keyHint{{"enter", "play/pause", "enter"}, {"↑↓", "volume", ""}, {",/.", "seek", ""},
+				{"n", "next", "n"}, {"b", "previous", "b"}, {"s", "shuffle", "s"}, {"R", "repeat", "R"}}
+		case panelSettings:
+			keys = []keyHint{{"↑↓", "setting", ""}, {"enter", "change", "enter"}}
 		}
-		keys = append(keys, "q quit")
+		// Always keep the way to move between panels and to see every key.
+		tail = []keyHint{{"←→", "panels", "tab"}, {"?", "keys", "?"}, {"q", "quit", "q"}}
 	}
-	var parts []string
-	used := 1
+
+	width := func(list []keyHint) int {
+		n := 0
+		for _, k := range list {
+			n += lipgloss.Width(k.key) + 1 + lipgloss.Width(k.label) + 3
+		}
+		return n
+	}
+	for len(tail) > 0 && width(tail) > w-2 {
+		tail = tail[:len(tail)-1]
+	}
+	var shown []keyHint
 	for _, k := range keys {
-		kw := lipgloss.Width(k) + 3
-		if used+kw > w {
+		if width(append(shown, k)) > w-1-width(tail) {
 			break
 		}
-		sp := strings.SplitN(k, " ", 2)
-		parts = append(parts, keySt.Render(sp[0])+subtleSt.Render(" "+sp[1]))
-		used += kw
+		shown = append(shown, k)
 	}
-	return " " + strings.Join(parts, subtleSt.Render(" · "))
+
+	x := 1
+	var parts []string
+	for _, k := range append(shown, tail...) {
+		text := k.key + " " + k.label
+		if k.press != "" {
+			m.footerHits = append(m.footerHits, footerHit{x0: x, x1: x + lipgloss.Width(text), press: k.press})
+		}
+		parts = append(parts, keySt.Render(k.key)+subtleSt.Render(" "+k.label))
+		x += lipgloss.Width(text) + 3
+	}
+	b.WriteString(" " + strings.Join(parts, subtleSt.Render(" · ")))
 }
 
 // ---- box drawing ----------------------------------------------------------------------

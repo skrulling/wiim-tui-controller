@@ -5,27 +5,34 @@ playback, groups, inputs, EQ, presets and speaker settings for every WiiM on
 your network, from one screen, plus one-line commands for scripts.
 
 ```
- ◉ WiiM                                                                         3 speakers
-╭─ 1 Speakers ─────────────────────────────╮╭─ 2 Now playing ──────────────────────────────╮
-│   Kitchen                          ■  30 ││ Anthem                                       │
-│ ▸ Living Room                      ▶  24 ││ Emancipator · Soon It Will Be Cold Enough    │
-│     └ Living Room R (right)          24 ││                                              │
-│                                          ││ ▶ Playing · Spotify · ⤮ shuffle  1:36 / 5:40 │
-│                                          ││ ━━━━━━━━━━━━━━━━──────────────────────────── │
-│                                          ││                                              │
-│                                          ││ Volume ███████████░░░░░░░░░░░░░░░░░░░░░░  24 │
-╰──────────────────────────────────────────╯╰──────────────────────────────────────────────╯
-╭─ 3 Speaker ─────────────────────────────────────────────────────────────────────────────╮
-│ Model WiiM Sound Lite     Address 192.168.0.15     Group Stereo pair main speaker       │
-│ Wi-Fi strong (-54 dBm)    Firmware 5.2.829446      Sleep timer off     Balance centre   │
-╰─────────────────────────────────────────────────────────────────────────────────────────╯
- ←→ volume · enter actions · ? keys · space play · g group · q quit
+ ◉ WiiM                                                                                  3 speakers
+╭─ 1 Speakers ─────────────────────────────╮╭─ 2 Player ─────────────────────────────────────────╮
+│   Kitchen                          ■  30 ││ Too Long / Steam Machine                           │
+│ ▸ Living Room                      ▶  24 ││ Daft Punk · Alive 2007                             │
+│     └ Living Room R (right)           24 ││                                                    │
+│                                          ││ ▶ Playing · Spotify · ⤮ shuffle        2:44 / 7:02 │
+│                                          ││ ━━━━━━━━━━━━━━━━━━━━━━━━────────────────────────── │
+│                                          ││                                                    │
+│                                          ││ Volume ███████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░  24 │
+╰──────────────────────────────────────────╯╰────────────────────────────────────────────────────╯
+╭─ 3 Settings · Living Room ─────────────────────────────────────────────────────────────────────╮
+│ ▸ Name          Living Room  enter                          Model     WiiM Sound Lite          │
+│   Group         Stereo pair main speaker                    Address   192.168.1.20             │
+│   Input         Spotify                                     Wi-Fi     strong (-55 dBm)         │
+│   EQ            choose a preset                             Firmware  5.2.829446               │
+│   Balance       centre                                                                         │
+│   Sleep timer   off                                                                            │
+│   Status light  on or off                                                                      │
+│   Restart                                                                                      │
+╰────────────────────────────────────────────────────────────────────────────────────────────────╯
+ ↑↓ setting · enter change · ←→ panels · ? keys · q quit
 ```
 
 - Finds your speakers by itself. No setup, no account, no cloud.
-- **Enter** opens every action for the selected speaker, with its shortcut key,
-  so there's nothing to memorise. The bar at the bottom shows the keys that
-  matter right now.
+- Three panels with lazygit's navigation: **← →** or **1 2 3** to move,
+  **↑ ↓** and **Enter** inside, **Esc** to go back.
+- **?** lists every key for where you are, and runs the one you pick, so
+  there's nothing to memorise. The key bar at the bottom is clickable.
 - Group speakers, take them out of groups, and set each speaker's own volume.
 - Works with the mouse too: click a speaker, scroll to change the volume.
 - A single small program for macOS, Linux and Windows, with nothing else to install.
@@ -52,29 +59,43 @@ and put `wiim` somewhere on your PATH.
 
 ## Use
 
-Run `wiim` to open the controller. Pick a speaker with ↑↓ (or click it), then
-press **Enter** to see everything you can do with it.
+Run `wiim` to open the controller. The screen has three panels:
+
+1. **Speakers**: your speakers and groups
+2. **Player**: what's playing
+3. **Settings**: the selected speaker's settings
+
+Move between panels like in lazygit: **← →** (or **h l**, **Tab**), jump
+with **1 2 3**, or click one. **Esc** goes back to Speakers. The focused panel
+has a highlighted border, and the bar at the bottom shows its keys; you can
+click those too.
+
+| Panel | ↑ ↓ | Enter |
+| --- | --- | --- |
+| 1 Speakers | Choose speaker | All actions for the speaker |
+| 2 Player | Volume | Play / pause |
+| 3 Settings | Choose setting | Change it |
+
+**?** opens the keys for the panel you're in, plus everything you can do with
+the selected speaker. Pick one and press Enter to run it, so you never need to
+remember a key.
+
+These keys work in every panel:
 
 | Key | Does |
 | --- | --- |
-| ↑ ↓ | Choose speaker (also click) |
-| ← → or - + | Volume (also mouse scroll) |
-| [ ] | Volume in bigger steps |
-| enter | All actions for the speaker |
 | space | Play / pause |
-| n b | Next / previous track |
+| + - | Volume (also mouse scroll) |
+| [ ] | Volume in bigger steps |
 | , . | Back / forward 10 seconds |
+| n b | Next / previous track |
 | s R | Shuffle / repeat (off → all → one) |
 | m | Mute |
-| g | Join another speaker's group |
-| a | Add a speaker to this group |
-| u | Ungroup, or remove a speaker from its group |
+| p | Presets |
 | i e B | Input · EQ · balance |
-| p 1–9 | Presets |
-| z | Sleep timer |
-| c | Rename |
+| g a u | Join a group · add a speaker · ungroup or remove |
+| z c | Sleep timer · rename |
 | r | Scan for speakers again |
-| ? | All keys |
 | q | Quit |
 
 The **Enter** menu also has the status light and restarting the speaker.
