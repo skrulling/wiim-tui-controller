@@ -1,0 +1,46 @@
+version: 2
+
+project_name: wiim
+
+before:
+  hooks:
+    - go mod tidy
+    - go test ./...
+
+builds:
+  - id: wiim
+    main: ./cmd/wiim
+    binary: wiim
+    env:
+      - CGO_ENABLED=0
+    goos: [darwin, linux, windows]
+    goarch: [amd64, arm64]
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+
+archives:
+  - id: default
+    name_template: "wiim_{{ .Os }}_{{ .Arch }}"
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files:
+      - README.md
+      - LICENSE
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  sort: asc
+  filters:
+    exclude: ["^docs:", "^test:", "^chore:"]
+
+release:
+  footer: |
+    **Install or update** (macOS / Linux):
+    ```
+    curl -fsSL https://raw.githubusercontent.com/skrulling/wiim-tui-controller/main/install.sh | sh
+    ```
+    Or download the archive for your system below.

@@ -1,0 +1,132 @@
+package wiim
+
+import (
+	"context"
+	"net"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/grandcat/zeroconf"
+)
+
+// Speaker is one WiiM device on the network.
+type Speaker struct {
+	Name      string
+	Host      string // IPv4 address
+	Info      DeviceInfo
+	Followers []GroupMember // speakers following this one (main speakers only)
+}
+
+func (s Speaker) IsFollower() bool { return s.Info.IsFollower() }
+
+// Discover finds speakers via Bonjour/mDNS (service _linkplay._tcp) and,
+// optionally, at extra addresses. It then asks each one for its device info
+// and group, in parallel.
+func Discover(ctx context.Context, c *Client, timeout time.Duration, extraHosts []string) ([]Speaker, error) {
+	hosts := map[string]string{} // host -> name from mDNS
+	for _, h := range extraHosts {
+		if h = strings.TrimSpace(h); h != "" {
+			hosts[h] = ""
+		}
+	}
+
+	if timeout > 0 {
+		found, err := browse(ctx, timeout)
+		if err != nil && len(hosts) == 0 {
+			return nil, err
+		}
+		for h, n := range found {
+			hosts[h] = n
+		}
+	}
+
+	var (
+		mu       sync.Mutex
+		wg       sync.WaitGroup
+		speakers []Speaker
+	)
+	for host, name := range hosts {
+		wg.Add(1)
+		go func(host, name string) {
+			defer wg.Done()
+			info, err := c.DeviceInfo(ctx, host)
+			if err != nil {
+				return // not answering, or not a WiiM
+			}
+			s := Speaker{Name: name, Host: host, Info: info}
+			if info.Name != "" {
+				s.Name = info.Name
+			}
+			if !info.IsFollower() {
+				s.Followers, _ = c.Followers(ctx, host)
+			}
+			mu.Lock()
+			speakers = append(speakers, s)
+			mu.Unlock()
+		}(host, name)
+	}
+	wg.Wait()
+
+	Sort(speakers)
+	return speakers, nil
+}
+
+// Sort orders main speakers by name, each followed by its followers.
+func Sort(speakers []Speaker) {
+	leaderOf := map[string]string{} // follower uuid -> leader name
+	for _, s := range speakers {
+		for _, f := range s.Followers {
+			leaderOf[f.UUID] = s.Name
+		}
+	}
+	key := func(s Speaker) string {
+		if l, ok := leaderOf[s.Info.UUID]; ok {
+			return strings.ToLower(l) + "\x01" + strings.ToLower(s.Name)
+		}
+		return strings.ToLower(s.Name)
+	}
+	sort.SliceStable(speakers, func(i, j int) bool { return key(speakers[i]) < key(speakers[j]) })
+}
+
+func browse(ctx context.Context, timeout time.Duration) (map[string]string, error) {
+	resolver, err := zeroconf.NewResolver(nil)
+	if err != nil {
+		return nil, err
+	}
+	entries := make(chan *zeroconf.ServiceEntry)
+	found := map[string]string{}
+	done := make(chan struct{})
+	go func() {
+		for e := range entries {
+			if ip := firstIPv4(e.AddrIPv4); ip != "" {
+				found[ip] = unescapeInstance(e.Instance)
+			}
+		}
+		close(done)
+	}()
+
+	bctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if err := resolver.Browse(bctx, "_linkplay._tcp", "local.", entries); err != nil {
+		return nil, err
+	}
+	<-bctx.Done()
+	<-done
+	return found, nil
+}
+
+func firstIPv4(ips []net.IP) string {
+	for _, ip := range ips {
+		if v4 := ip.To4(); v4 != nil {
+			return v4.String()
+		}
+	}
+	return ""
+}
+
+// unescapeInstance turns "WiiM\ Sound\ Lite\ 1" into "WiiM Sound Lite 1".
+func unescapeInstance(s string) string {
+	return strings.ReplaceAll(s, `\ `, " ")
+}
