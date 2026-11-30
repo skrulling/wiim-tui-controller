@@ -451,3 +451,49 @@ func TestRenderArtColours(t *testing.T) {
 		t.Errorf("width %d, want 2", lipgloss.Width(out))
 	}
 }
+
+func TestFailedArtIsRetried(t *testing.T) {
+	c := wiimtest.New(t, "Kitchen")
+	c.Get("Kitchen").State = "play"
+	h := newHarness(t, c)
+	m := h.m
+	url := m.artURL()
+
+	// Pretend the download failed: no retry straight away…
+	delete(m.art.images, url)
+	m.gotArt(artMsg{url: url})
+	if m.ensureArt() != nil {
+		t.Fatal("retried a failed cover immediately")
+	}
+	// …but once artRetry has passed, it downloads again.
+	m.art.failed[url] = time.Now().Add(-artRetry - time.Second)
+	h.run(m.ensureArt())
+	if m.art.images[url] == nil {
+		t.Fatal("cover not downloaded on retry")
+	}
+	if _, still := m.art.failed[url]; still {
+		t.Error("success should clear the failure")
+	}
+}
+
+// Optional Player rows give way so the whole screen fits small terminals.
+func TestPlayerFitsShortTerminals(t *testing.T) {
+	c := wiimtest.New(t, "Living Room", "Living Room R")
+	c.Pair("Living Room", "Living Room R")
+	c.Get("Living Room").State = "play"
+	h := newHarness(t, c)
+	for _, size := range [][2]int{{80, 24}, {110, 24}, {80, 30}, {110, 30}, {110, 40}} {
+		h.m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+		view := strings.TrimSuffix(h.m.View(), "\n")
+		if got := strings.Count(view, "\n") + 1; got > size[1] {
+			t.Errorf("%dx%d: view is %d lines:\n%s", size[0], size[1], got, view)
+		}
+		if !strings.Contains(view, "◉ WiiM") || !strings.Contains(view, "Volume") {
+			t.Errorf("%dx%d: header or volume missing:\n%s", size[0], size[1], view)
+		}
+	}
+	// With room to spare, the extras come back.
+	if v := h.m.View(); !strings.Contains(v, "44.1 kHz") {
+		t.Errorf("quality line missing on a tall screen:\n%s", v)
+	}
+}

@@ -76,7 +76,7 @@ func (m *model) View() string {
 	if w >= 90 {
 		lw := max(34, w*2/5)
 		list := m.listBody(lw - 4)
-		np := m.nowPlayingBody(sel, w-lw-4)
+		np := m.nowPlayingBody(sel, w-lw-4, m.playerExtras(sel, w, ""))
 		h := max(lipgloss.Height(list), lipgloss.Height(np))
 		top = lipgloss.JoinHorizontal(lipgloss.Top,
 			box(title(panelSpeakers), padHeight(list, h), lw, m.focus == panelSpeakers),
@@ -85,7 +85,7 @@ func (m *model) View() string {
 		m.panelRects[panelPlayer] = rect{lw, 1, w - lw, h + 2}
 	} else {
 		list := box(title(panelSpeakers), m.listBody(w-4), w, m.focus == panelSpeakers)
-		np := box(title(panelPlayer), m.nowPlayingBody(sel, w-4), w, m.focus == panelPlayer)
+		np := box(title(panelPlayer), m.nowPlayingBody(sel, w-4, m.playerExtras(sel, w, list)), w, m.focus == panelPlayer)
 		top = list + "\n" + np
 		m.panelRects[panelSpeakers] = rect{0, 1, w, lipgloss.Height(list)}
 		m.panelRects[panelPlayer] = rect{0, 1 + lipgloss.Height(list), w, lipgloss.Height(np)}
@@ -165,7 +165,25 @@ func (m *model) listBody(w int) string {
 	return strings.Join(lines, "\n")
 }
 
-func (m *model) nowPlayingBody(sel *wiim.Speaker, w int) string {
+// playerExtras is how many optional rows the Player panel can show (the
+// quality line, then up to two rows of bars) with everything still fitting
+// the terminal. stackedList is the Speakers box when it sits above the Player.
+func (m *model) playerExtras(sel *wiim.Speaker, w int, stackedList string) int {
+	if m.height == 0 {
+		return 3
+	}
+	used := 2 + 2 + 6 // header and key bar, Player borders, its fixed lines
+	if sel != nil {
+		used += lipgloss.Height(m.settingsBody(*sel, w-4)) + 2
+	}
+	if stackedList != "" {
+		used += lipgloss.Height(stackedList)
+	}
+	return max(0, min(3, m.height-used))
+}
+
+// nowPlayingBody draws the Player panel with `extras` optional rows (see playerExtras).
+func (m *model) nowPlayingBody(sel *wiim.Speaker, w, extras int) string {
 	if sel == nil {
 		return ""
 	}
@@ -176,15 +194,11 @@ func (m *model) nowPlayingBody(sel *wiim.Speaker, w int) string {
 		return subtleSt.Render("Connecting…")
 	}
 
-	// Two rows of bars when the screen is tall enough for them.
-	barRows := 1
-	if m.height == 0 || m.height >= 28 {
-		barRows = 2
-	}
+	barRows := max(0, extras-1)
 	// Album art on the left when there's room: a square of h rows, 2h cells.
 	textW, artH := w, 0
 	if w >= 60 {
-		artH = 7 + barRows // as tall as the text below
+		artH = 6 + extras // as tall as the text beside it
 		textW = w - artH*2 - 2
 	}
 
@@ -206,8 +220,12 @@ func (m *model) nowPlayingBody(sel *wiim.Speaker, w int) string {
 	if lst.status.State != "stop" {
 		quality = qualityText(lst.meta)
 	}
-	lines = append(lines, subtleSt.Render(truncate(quality, textW)))
-	lines = append(lines, strings.Split(m.barsView(textW, barRows), "\n")...)
+	if extras > 0 {
+		lines = append(lines, subtleSt.Render(truncate(quality, textW)))
+	}
+	if barRows > 0 {
+		lines = append(lines, strings.Split(m.barsView(textW, barRows), "\n")...)
+	}
 
 	// State, source and play mode
 	parts := []string{stateIcon(lst.status) + " " + stateLabel(lst.status.State), wiim.SourceName(lst.status.Mode)}

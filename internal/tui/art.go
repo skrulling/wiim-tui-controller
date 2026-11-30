@@ -18,7 +18,8 @@ import (
 // That works in any terminal with colour, without image protocols.
 
 type artCache struct {
-	images  map[string]image.Image // by URL; nil when the download failed
+	images  map[string]image.Image // by URL
+	failed  map[string]time.Time   // URL -> when its download failed
 	pending string                 // URL being downloaded
 
 	// The last drawing, since the image doesn't change between frames.
@@ -26,6 +27,9 @@ type artCache struct {
 	drawnW, drawnH int
 	drawn          string
 }
+
+// artRetry is how long to wait before trying a failed cover again.
+var artRetry = 30 * time.Second
 
 type artMsg struct {
 	url string
@@ -54,6 +58,9 @@ func (m *model) ensureArt() tea.Cmd {
 	if _, ok := m.art.images[url]; ok {
 		return nil
 	}
+	if t, ok := m.art.failed[url]; ok && time.Since(t) < artRetry {
+		return nil
+	}
 	m.art.pending = url
 	c := m.c
 	return func() tea.Msg {
@@ -68,7 +75,15 @@ func (m *model) gotArt(msg artMsg) {
 	if m.art.images == nil || len(m.art.images) > 20 {
 		m.art.images = map[string]image.Image{}
 	}
-	m.art.images[msg.url] = msg.img
+	if m.art.failed == nil || len(m.art.failed) > 20 {
+		m.art.failed = map[string]time.Time{}
+	}
+	if msg.img != nil {
+		m.art.images[msg.url] = msg.img
+		delete(m.art.failed, msg.url)
+	} else {
+		m.art.failed[msg.url] = time.Now() // try again after artRetry
+	}
 	if m.art.pending == msg.url {
 		m.art.pending = ""
 	}
