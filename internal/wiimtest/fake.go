@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // Cluster is a set of fake speakers that can group with each other.
@@ -36,6 +37,8 @@ type Speaker struct {
 	Shutdown int
 	Balance  float64
 	Loop     int
+	Basic    bool          // UPnP only (see AddBasic)
+	Position time.Duration // basic speakers
 }
 
 // New starts one fake speaker per name.

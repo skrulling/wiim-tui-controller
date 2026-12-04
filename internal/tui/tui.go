@@ -215,7 +215,7 @@ func (m *model) refreshAll() tea.Cmd {
 	for _, s := range m.speakers {
 		cmds = append(cmds, m.fetchStatus(s))
 	}
-	if s := m.selectedSpeaker(); s != nil && time.Since(m.state(s.Host).extrasFetched) > extrasEvery {
+	if s := m.selectedSpeaker(); s != nil && !s.Basic && time.Since(m.state(s.Host).extrasFetched) > extrasEvery {
 		cmds = append(cmds, m.fetchExtras(s.Host))
 	}
 	return tea.Batch(cmds...)

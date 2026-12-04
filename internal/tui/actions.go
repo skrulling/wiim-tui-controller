@@ -68,6 +68,15 @@ func (m *model) actions(s wiim.Speaker) []action {
 		add(pb, "Forward 10 s", func() tea.Cmd { return m.seek(leader, seekStep) }, ".")
 		add(pb, "Back 10 s", func() tea.Cmd { return m.seek(leader, -seekStep) }, ",")
 	}
+	if s.Basic {
+		// UPnP only covers playback and volume.
+		muteLabel := "Mute"
+		if st.status.Muted {
+			muteLabel = "Unmute"
+		}
+		add("Sound", muteLabel, func() tea.Cmd { return m.setMuted(s, !st.status.Muted) }, "m")
+		return out
+	}
 	shuffle, repeat := wiim.PlayMode(lst.Loop)
 	shuffleLabel := "Shuffle on"
 	if shuffle {
@@ -351,7 +360,7 @@ func (m *model) openBalance(s wiim.Speaker) tea.Cmd {
 func (m *model) otherMains(s wiim.Speaker) []wiim.Speaker {
 	var out []wiim.Speaker
 	for _, x := range m.speakers {
-		if !x.IsFollower() && x.Host != s.Host {
+		if !x.IsFollower() && !x.Basic && x.Host != s.Host {
 			out = append(out, x)
 		}
 	}
@@ -362,7 +371,7 @@ func (m *model) otherMains(s wiim.Speaker) []wiim.Speaker {
 func (m *model) standaloneOthers(s wiim.Speaker) []wiim.Speaker {
 	var out []wiim.Speaker
 	for _, x := range m.speakers {
-		if !x.IsFollower() && x.Host != s.Host && len(x.Followers) == 0 {
+		if !x.IsFollower() && !x.Basic && x.Host != s.Host && len(x.Followers) == 0 {
 			out = append(out, x)
 		}
 	}

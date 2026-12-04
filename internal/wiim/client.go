@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -21,7 +22,8 @@ import (
 // certificate, so certificate checks are skipped; requests only go to
 // addresses on the local network that were discovered or given by the user.
 type Client struct {
-	http *http.Client
+	http  *http.Client
+	basic sync.Map // host -> *upnpDevice, for speakers controlled over UPnP
 }
 
 func NewClient() *Client {
@@ -35,6 +37,9 @@ func NewClient() *Client {
 
 // Command runs a raw API command and returns the response body.
 func (c *Client) Command(ctx context.Context, host, cmd string) ([]byte, error) {
+	if c.IsBasic(host) {
+		return nil, ErrBasicControl
+	}
 	// The API expects ':' literally, so only escape what can't go in a URL
 	// (e.g. spaces in EQ names like "Bass Booster").
 	esc := strings.NewReplacer(" ", "%20", "&", "%26", "#", "%23", "+", "%2B", "%", "%25", "\"", "%22", "<", "%3C", ">", "%3E")
@@ -144,6 +149,9 @@ type Status struct {
 func (s Status) Playing() bool { return s.State == "play" || s.State == "loading" }
 
 func (c *Client) Status(ctx context.Context, host string) (Status, error) {
+	if d := c.upnp(host); d != nil {
+		return c.upnpStatus(ctx, d)
+	}
 	var r rawStatus
 	if err := c.commandJSON(ctx, host, "getPlayerStatus", &r); err != nil {
 		return Status{}, err
@@ -166,6 +174,8 @@ func (c *Client) Status(ctx context.Context, host string) (Status, error) {
 // SourceName turns the documented `mode` number into a label.
 func SourceName(mode int) string {
 	switch {
+	case mode == ModeStreaming:
+		return "Streaming"
 	case mode == 0:
 		return "Idle"
 	case mode == 1:
@@ -213,6 +223,10 @@ type MetaInfo struct {
 }
 
 func (c *Client) MetaInfo(ctx context.Context, host string) (MetaInfo, error) {
+	if d := c.upnp(host); d != nil {
+		t, err := c.upnpTrack(ctx, d)
+		return t.meta, err
+	}
 	// Some keys in the official example carry a trailing space
 	// ("albumArtURI ", "sampleRate "), so read them loosely.
 	var r struct {
@@ -275,6 +289,10 @@ func (c *Client) Group(ctx context.Context, host string) (Group, error) {
 // ---- Control ----------------------------------------------------------------
 
 func (c *Client) SetVolume(ctx context.Context, host string, v int) error {
+	if c.IsBasic(host) {
+		return c.upnpCall(ctx, host, "RenderingControl", "SetVolume",
+			fmt.Sprintf("<Channel>Master</Channel><DesiredVolume>%d</DesiredVolume>", clamp(v, 0, 100)))
+	}
 	return c.expectOK(ctx, host, fmt.Sprintf("setPlayerCmd:vol:%d", clamp(v, 0, 100)))
 }
 
@@ -284,22 +302,41 @@ func (c *Client) SetMute(ctx context.Context, host string, muted bool) error {
 	if muted {
 		n = 1
 	}
+	if c.IsBasic(host) {
+		return c.upnpCall(ctx, host, "RenderingControl", "SetMute",
+			fmt.Sprintf("<Channel>Master</Channel><DesiredMute>%d</DesiredMute>", n))
+	}
 	return c.expectOK(ctx, host, fmt.Sprintf("setPlayerCmd:mute:%d", n))
 }
 
 func (c *Client) TogglePlay(ctx context.Context, host string) error {
+	if c.IsBasic(host) {
+		return c.upnpTogglePlay(ctx, host)
+	}
 	return c.expectOK(ctx, host, "setPlayerCmd:onepause")
 }
 func (c *Client) Play(ctx context.Context, host string) error {
+	if c.IsBasic(host) {
+		return c.upnpCall(ctx, host, "AVTransport", "Play", "<Speed>1</Speed>")
+	}
 	return c.expectOK(ctx, host, "setPlayerCmd:resume")
 }
 func (c *Client) Pause(ctx context.Context, host string) error {
+	if c.IsBasic(host) {
+		return c.upnpCall(ctx, host, "AVTransport", "Pause", "")
+	}
 	return c.expectOK(ctx, host, "setPlayerCmd:pause")
 }
 func (c *Client) Next(ctx context.Context, host string) error {
+	if c.IsBasic(host) {
+		return c.upnpCall(ctx, host, "AVTransport", "Next", "")
+	}
 	return c.expectOK(ctx, host, "setPlayerCmd:next")
 }
 func (c *Client) Prev(ctx context.Context, host string) error {
+	if c.IsBasic(host) {
+		return c.upnpCall(ctx, host, "AVTransport", "Previous", "")
+	}
 	return c.expectOK(ctx, host, "setPlayerCmd:prev")
 }
 

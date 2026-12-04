@@ -54,6 +54,9 @@ func (c *Client) SetFollowerMute(ctx context.Context, mainHost, followerIP strin
 
 // Seek jumps to a position in the current track (documented, in seconds).
 func (c *Client) Seek(ctx context.Context, host string, pos time.Duration) error {
+	if c.IsBasic(host) {
+		return c.upnpCall(ctx, host, "AVTransport", "Seek", "<Unit>REL_TIME</Unit><Target>"+fmtHMS(pos)+"</Target>")
+	}
 	_, err := c.Command(ctx, host, fmt.Sprintf("setPlayerCmd:seek:%d", int(pos.Seconds())))
 	return err
 }

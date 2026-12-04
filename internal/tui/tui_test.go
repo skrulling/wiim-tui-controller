@@ -497,3 +497,52 @@ func TestPlayerFitsShortTerminals(t *testing.T) {
 		t.Errorf("quality line missing on a tall screen:\n%s", v)
 	}
 }
+
+func TestBasicSpeaker(t *testing.T) {
+	c := wiimtest.New(t, "Kitchen")
+	ap := c.AddBasic(t, "Big Boi")
+	ap.State = "play"
+	h := newHarness(t, c)
+	h.expectRows("Big Boi", "Kitchen")
+
+	h.selectName("Big Boi")
+	h.run(h.m.ensureArt())
+	h.expectView("Basic & Song", "UPnP Artist", "24-bit · 48 kHz", "basic: playback and volume", "LinkPlay speaker", "▀")
+
+	// Only playback and volume are offered.
+	var labels []string
+	for _, a := range h.m.actions(*h.m.selectedSpeaker()) {
+		labels = append(labels, a.label)
+	}
+	got := strings.Join(labels, ",")
+	if got != "Pause,Next track,Previous track,Forward 10 s,Back 10 s,Mute" {
+		t.Errorf("actions: %s", got)
+	}
+	if strings.Contains(h.m.View(), "g group") || strings.Contains(h.m.View(), "shuffle") {
+		t.Error("key bar offers grouping or shuffle for a basic speaker")
+	}
+
+	// They work.
+	h.key("+", "m", "space")
+	if ap.Volume != 22 || !ap.Muted || ap.State != "pause" {
+		t.Errorf("vol %d muted %v state %s", ap.Volume, ap.Muted, ap.State)
+	}
+	// Keys for things it can't do do nothing.
+	before := len(c.Log)
+	h.key("g", "i", "e", "z")
+	if h.m.menu != nil {
+		t.Errorf("menu opened: %s", h.m.menu.title)
+	}
+	for _, l := range c.Log[before:] {
+		if !strings.Contains(l, "UPnP:") && !strings.Contains(l, "getPlayerStatus") && !strings.Contains(l, "getMetaInfo") {
+			t.Errorf("unexpected request %q", l)
+		}
+	}
+
+	// A WiiM can't be grouped with it.
+	h.selectName("Kitchen")
+	h.key("g")
+	if h.m.menu != nil {
+		t.Errorf("join menu offered for a basic speaker: %s", h.m.menuView(100, 40))
+	}
+}

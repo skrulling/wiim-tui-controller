@@ -31,6 +31,8 @@ your network, from one screen, plus one-line commands for scripts.
 ```
 
 - Finds your speakers by itself. No setup, no account, no cloud.
+- Also finds other LinkPlay speakers, such as older Audio Pro models, and
+  controls their playback and volume (see [Other LinkPlay speakers](#other-linkplay-speakers)).
 - Three panels with lazygit's navigation: **← →** or **1 2 3** to move,
   **↑ ↓** and **Enter** inside, **Esc** to go back.
 - **?** lists every key for where you are, and runs the one you pick, so
@@ -160,6 +162,24 @@ Options:
 The addresses of the speakers it finds are cached, so commands after the first
 one answer in a fraction of a second.
 
+## Other LinkPlay speakers
+
+WiiM speakers are built on LinkPlay, and so are speakers from several other
+brands (Audio Pro, Arylic, iEast and more). `wiim` finds them too. Those that
+answer the same HTTP API work fully, like a WiiM.
+
+On some, such as older Audio Pro models (not the W series), the HTTP API only
+answers the maker's own app. `wiim` then controls them over UPnP, a standard
+every LinkPlay speaker supports, and marks them **basic control**:
+
+| Works | Doesn't |
+|---|---|
+| Volume and mute | Grouping |
+| Play, pause, next, previous, seek | Inputs, EQ, presets |
+| What's playing, album art, stream quality | Rename, sleep timer, balance, status light |
+
+Checked with four older Audio Pro speakers, including an A15. Other brands are untested.
+
 ## Troubleshooting
 
 - **No speakers found:** this computer must be on the same network as the
@@ -177,7 +197,9 @@ one answer in a fraction of a second.
 [HTTP API for WiiM Products](https://www.wiimhome.com/pdf/HTTP%20API%20for%20WiiM%20Products.pdf).
 It finds speakers with mDNS (`_linkplay._tcp`) and reads each one's role in a
 group from `getStatusEx`. The speakers use a self-signed certificate, so
-certificate checks are skipped for these local requests.
+certificate checks are skipped for these local requests. Speakers that refuse
+the API are controlled through their UPnP media renderer (`AVTransport` and
+`RenderingControl`, found from `/description.xml`).
 
 Grouping (`multiroom:*`, `ConnectMasterAp:JoinGroupMaster`), balance and the
 status light aren't in the official documentation; they come from the WiiM

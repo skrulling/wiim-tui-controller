@@ -364,12 +364,15 @@ func (m *model) writeFooter(b *strings.Builder, w int) {
 		switch m.focus {
 		case panelSpeakers:
 			keys = []keyHint{{"↑↓", "speaker", ""}, {"enter", "actions", "enter"}, {"space", "play", "space"}, {"+/-", "volume", ""}}
-			if s := m.selectedSpeaker(); s != nil && !s.IsFollower() && len(m.otherMains(*s)) > 0 {
+			if s := m.selectedSpeaker(); s != nil && !s.IsFollower() && !s.Basic && len(m.otherMains(*s)) > 0 {
 				keys = append(keys, keyHint{"g", "group", "g"})
 			}
 		case panelPlayer:
 			keys = []keyHint{{"enter", "play/pause", "enter"}, {"↑↓", "volume", ""}, {",/.", "seek", ""},
-				{"n", "next", "n"}, {"b", "previous", "b"}, {"s", "shuffle", "s"}, {"R", "repeat", "R"}}
+				{"n", "next", "n"}, {"b", "previous", "b"}}
+			if s := m.selectedSpeaker(); s == nil || !m.leaderOf(*s).Basic {
+				keys = append(keys, keyHint{"s", "shuffle", "s"}, keyHint{"R", "repeat", "R"})
+			}
 		case panelSettings:
 			keys = []keyHint{{"↑↓", "setting", ""}, {"enter", "change", "enter"}}
 		}

@@ -91,6 +91,15 @@ func (m *model) settings(s wiim.Speaker) []setting {
 		out = append(out, setting{label: label, value: value, open: open})
 	}
 
+	if s.Basic {
+		explain := func() tea.Cmd {
+			m.flash("This speaker's API is locked, so only playback and volume work here", false)
+			return nil
+		}
+		add("Name", s.Name, explain)
+		add("Control", "basic: playback and volume", explain)
+		return out
+	}
 	add("Name", s.Name, func() tea.Cmd { return m.openRename(s) })
 	add("Group", m.roleText(s), func() tea.Cmd { return m.openGroupMenu(s) })
 	if !follower {
@@ -159,6 +168,13 @@ func (m *model) settingsBody(s wiim.Speaker, w int) string {
 		subtleSt.Render("Address   ") + s.Host,
 		subtleSt.Render("Wi-Fi     ") + wifiText(s.Info.RSSI),
 		subtleSt.Render("Firmware  ") + strings.TrimPrefix(s.Info.Firmware, "Linkplay."),
+	}
+	if s.Basic {
+		info = []string{
+			subtleSt.Render("Model     ") + s.Model(),
+			subtleSt.Render("Address   ") + s.Host,
+			subtleSt.Render("Control   ") + "UPnP",
+		}
 	}
 	showInfo := w >= 76
 	if showInfo {
@@ -239,7 +255,11 @@ func (m *model) openKeysMenu() {
 			set := m.settings(*s)
 			if m.settingCursor < len(set) {
 				st := set[m.settingCursor]
-				item("Change "+strings.ToLower(st.label), "enter", st.open)
+				label := "Change " + strings.ToLower(st.label)
+				if s.Basic {
+					label = "What works on this speaker"
+				}
+				item(label, "enter", st.open)
 			}
 		}
 	}
