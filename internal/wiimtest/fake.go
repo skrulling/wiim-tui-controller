@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // Cluster is a set of fake speakers that can group with each other.
@@ -36,6 +37,10 @@ type Speaker struct {
 	Shutdown int
 	Balance  float64
 	Loop     int
+	Basic    bool          // UPnP only (see AddBasic)
+	MkII     bool          // certificate API plus UPnP (see AddMkII)
+	UPnPAddr string        // MkII: where its UPnP renderer is
+	Position time.Duration // basic speakers
 }
 
 // New starts one fake speaker per name.
@@ -85,6 +90,14 @@ func (c *Cluster) Pair(leader, follower string) {
 	l.Stereo = true
 }
 
+// Join makes follower follow leader.
+func (c *Cluster) Join(follower, leader string) {
+	f, l := c.Get(follower), c.Get(leader)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.join(f, l)
+}
+
 func (c *Cluster) byHost(h string) *Speaker {
 	for _, s := range c.speakers {
 		if s.Host == h {
@@ -119,6 +132,10 @@ func (c *Cluster) handle(s *Speaker, w http.ResponseWriter, cmd string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.Log = append(c.Log, s.Name+" "+cmd)
+	if s.MkII && mkiiLacks(cmd) {
+		w.Write([]byte("unknown command"))
+		return
+	}
 	ok := func() { w.Write([]byte("OK")) }
 	js := func(v any) { json.NewEncoder(w).Encode(v) }
 	arg := func(prefix string) string { return strings.TrimPrefix(cmd, prefix) }
@@ -129,8 +146,12 @@ func (c *Cluster) handle(s *Speaker, w http.ResponseWriter, cmd string) {
 		if s.Leader != nil {
 			group = "1"
 		}
-		js(map[string]string{"uuid": s.UUID, "DeviceName": s.Name, "group": group, "project": "WiiM_Fake_V2",
-			"firmware": "Linkplay.5.2.0", "RSSI": "-50"})
+		project, fw := "WiiM_Fake_V2", "Linkplay.5.2.0"
+		if s.MkII {
+			project, fw = "A10MkII Speaker", "audiopro_a10-user 1.56 1.56 1.56.637743 test-keys"
+		}
+		js(map[string]string{"uuid": s.UUID, "DeviceName": s.Name, "group": group, "project": project,
+			"firmware": fw, "RSSI": "-50"})
 	case cmd == "getPlayerStatus":
 		vol, mode, ch := s.Volume, "31", "0"
 		if s.Leader != nil {
@@ -160,7 +181,7 @@ func (c *Cluster) handle(s *Speaker, w http.ResponseWriter, cmd string) {
 		}
 		js(map[string]any{"slaves": len(list), "group_type": gt, "slave_list": list})
 	case strings.HasPrefix(cmd, "ConnectMasterAp:JoinGroupMaster:eth"):
-		target := arg("ConnectMasterAp:JoinGroupMaster:eth")
+		target := strings.TrimSuffix(arg("ConnectMasterAp:JoinGroupMaster:eth"), ":wifi0.0.0.0")
 		if target == "0" {
 			c.leave(s)
 		} else if l := c.byHost(target); l != nil {
@@ -170,6 +191,11 @@ func (c *Cluster) handle(s *Speaker, w http.ResponseWriter, cmd string) {
 	case strings.HasPrefix(cmd, "multiroom:SlaveKickout:"):
 		if f := c.byHost(arg("multiroom:SlaveKickout:")); f != nil && f.Leader == s {
 			c.leave(f)
+		}
+		ok()
+	case strings.HasPrefix(cmd, "setPlayerCmd:slave_mute:"):
+		for _, m := range s.Members {
+			m.Muted = arg("setPlayerCmd:slave_mute:") == "mute"
 		}
 		ok()
 	case cmd == "multiroom:Ungroup":

@@ -26,7 +26,11 @@ type harness struct {
 func newHarness(t *testing.T, c *wiimtest.Cluster) *harness {
 	refreshEvery, groupSettle = time.Millisecond, time.Millisecond
 	t.Cleanup(func() { refreshEvery, groupSettle = 2*time.Second, 3*time.Second })
-	h := &harness{t: t, m: newModel(wiim.NewClient(), Options{Hosts: c.Hosts()})}
+	client := wiim.NewClient()
+	for host, addr := range c.UPnPAddrs() {
+		client.SetUPnPAddress(host, addr)
+	}
+	h := &harness{t: t, m: newModel(client, Options{Hosts: c.Hosts()})}
 	h.m.Update(tea.WindowSizeMsg{Width: 110, Height: 40})
 	h.run(h.m.Init())
 	return h
@@ -495,5 +499,121 @@ func TestPlayerFitsShortTerminals(t *testing.T) {
 	// With room to spare, the extras come back.
 	if v := h.m.View(); !strings.Contains(v, "44.1 kHz") {
 		t.Errorf("quality line missing on a tall screen:\n%s", v)
+	}
+}
+
+func TestBasicSpeaker(t *testing.T) {
+	c := wiimtest.New(t, "Kitchen")
+	ap := c.AddBasic(t, "Big Boi")
+	ap.State = "play"
+	h := newHarness(t, c)
+	h.expectRows("Big Boi", "Kitchen")
+
+	h.selectName("Big Boi")
+	h.run(h.m.ensureArt())
+	h.expectView("Basic & Song", "UPnP Artist", "24-bit · 48 kHz", "basic: playback and volume", "LinkPlay speaker", "▀")
+
+	// Only playback and volume are offered.
+	var labels []string
+	for _, a := range h.m.actions(*h.m.selectedSpeaker()) {
+		labels = append(labels, a.label)
+	}
+	got := strings.Join(labels, ",")
+	if got != "Pause,Next track,Previous track,Forward 10 s,Back 10 s,Mute" {
+		t.Errorf("actions: %s", got)
+	}
+	if strings.Contains(h.m.View(), "g group") || strings.Contains(h.m.View(), "shuffle") {
+		t.Error("key bar offers grouping or shuffle for a basic speaker")
+	}
+
+	// They work.
+	h.key("+", "m", "space")
+	if ap.Volume != 22 || !ap.Muted || ap.State != "pause" {
+		t.Errorf("vol %d muted %v state %s", ap.Volume, ap.Muted, ap.State)
+	}
+	// Keys for things it can't do do nothing.
+	before := len(c.Log)
+	h.key("g", "i", "e", "z")
+	if h.m.menu != nil {
+		t.Errorf("menu opened: %s", h.m.menu.title)
+	}
+	for _, l := range c.Log[before:] {
+		if !strings.Contains(l, "UPnP:") && !strings.Contains(l, "getPlayerStatus") && !strings.Contains(l, "getMetaInfo") {
+			t.Errorf("unexpected request %q", l)
+		}
+	}
+
+	// A WiiM can't be grouped with it.
+	h.selectName("Kitchen")
+	h.key("g")
+	if h.m.menu != nil {
+		t.Errorf("join menu offered for a basic speaker: %s", h.m.menuView(100, 40))
+	}
+}
+
+func TestMkIISpeakers(t *testing.T) {
+	c := wiimtest.New(t, "Kitchen")
+	c.AddMkII(t, "Big Boi")
+	c.AddMkII(t, "Tak Øst")
+	c.AddMkII(t, "Tak Sør")
+	c.Join("Tak Øst", "Big Boi")
+	c.Get("Big Boi").State = "play"
+	h := newHarness(t, c)
+
+	// Grouped like WiiMs, which UPnP alone couldn't show.
+	h.expectRows("Big Boi", "└Tak Øst", "Kitchen", "Tak Sør")
+	h.selectName("Big Boi")
+	h.expectView("A10MkII Speaker", "Leads a group of 2", "Sleep timer", "1.56.637743")
+
+	var labels []string
+	for _, st := range h.m.settings(*h.m.selectedSpeaker()) {
+		labels = append(labels, st.label)
+	}
+	if got := strings.Join(labels, ","); got != "Name,Group,Input,Sleep timer,Restart" {
+		t.Errorf("settings: %s", got)
+	}
+
+	// No EQ, presets, balance, shuffle or status light.
+	for _, a := range h.m.actions(*h.m.selectedSpeaker()) {
+		for _, bad := range []string{"EQ", "Presets", "Balance", "Shuffle", "Repeat", "Status light"} {
+			if strings.HasPrefix(a.label, bad) {
+				t.Errorf("offered %q", a.label)
+			}
+		}
+	}
+
+	// Tak Sør can join Big Boi's group, but not the WiiM's.
+	h.selectName("Tak Sør")
+	h.key("g")
+	if h.m.menu == nil {
+		t.Fatal("no join menu")
+	}
+	menu := h.m.menuView(100, 40)
+	if !strings.Contains(menu, "Big Boi") || strings.Contains(menu, "Kitchen") {
+		t.Errorf("join menu:\n%s", menu)
+	}
+	h.key("enter")
+	if c.Get("Tak Sør").Leader != c.Get("Big Boi") {
+		t.Fatal("Tak Sør didn't join")
+	}
+	h.expectRows("Big Boi", "└Tak Øst", "└Tak Sør", "Kitchen")
+
+	// A follower's volume goes to its own UPnP renderer.
+	h.selectName("Tak Øst")
+	h.key("+")
+	if v := c.Get("Tak Øst").Volume; v != 22 {
+		t.Errorf("Tak Øst volume %d", v)
+	}
+}
+
+func TestFirmwareText(t *testing.T) {
+	for in, want := range map[string]string{
+		"Linkplay.5.2.829446":                               "5.2.829446",
+		"audiopro_c20-user 1.56 1.56 1.56.634269 test-keys": "1.56.634269",
+		"": "",
+	} {
+		if got := firmwareText(in); got != want {
+			t.Errorf("firmwareText(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

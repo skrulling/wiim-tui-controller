@@ -15,8 +15,10 @@ import (
 // the WiiM Home app for those).
 
 // JoinGroup makes `host` follow the speaker at `mainIP`. Sent to the joiner.
+// The ":wifi0.0.0.0" suffix is what python-linkplay and pywiim send; older
+// multiroom firmware (e.g. Audio Pro MkII) needs it.
 func (c *Client) JoinGroup(ctx context.Context, host, mainIP string) error {
-	_, err := c.Command(ctx, host, "ConnectMasterAp:JoinGroupMaster:eth"+mainIP)
+	_, err := c.Command(ctx, host, "ConnectMasterAp:JoinGroupMaster:eth"+mainIP+":wifi0.0.0.0")
 	return err
 }
 
@@ -38,11 +40,17 @@ func (c *Client) Ungroup(ctx context.Context, mainHost string) error {
 
 // SetFollowerVolume sets one follower's own volume, via the main speaker.
 func (c *Client) SetFollowerVolume(ctx context.Context, mainHost, followerIP string, v int) error {
+	if c.upnp(followerIP) != nil {
+		return c.SetVolume(ctx, followerIP, v) // its own UPnP volume
+	}
 	return c.expectOK(ctx, mainHost, fmt.Sprintf("multiroom:SlaveVolume:%s:%d", followerIP, clamp(v, 0, 100)))
 }
 
 // SetFollowerMute mutes one follower, via the main speaker.
 func (c *Client) SetFollowerMute(ctx context.Context, mainHost, followerIP string, muted bool) error {
+	if c.upnp(followerIP) != nil {
+		return c.SetMute(ctx, followerIP, muted)
+	}
 	n := 0
 	if muted {
 		n = 1
@@ -54,6 +62,9 @@ func (c *Client) SetFollowerMute(ctx context.Context, mainHost, followerIP strin
 
 // Seek jumps to a position in the current track (documented, in seconds).
 func (c *Client) Seek(ctx context.Context, host string, pos time.Duration) error {
+	if c.upnp(host) != nil {
+		return c.upnpCall(ctx, host, "AVTransport", "Seek", "<Unit>REL_TIME</Unit><Target>"+fmtHMS(pos)+"</Target>")
+	}
 	_, err := c.Command(ctx, host, fmt.Sprintf("setPlayerCmd:seek:%d", int(pos.Seconds())))
 	return err
 }
