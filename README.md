@@ -166,7 +166,7 @@ one answer in a fraction of a second.
 
 WiiM speakers are built on LinkPlay, and so are speakers from several other
 brands (Audio Pro, Arylic, iEast and more). `wiim` finds them too. Those that
-answer the same HTTP API work fully, like a WiiM.
+answer the same HTTP API should work like a WiiM.
 
 On some, such as older Audio Pro models (not the W series), the HTTP API only
 answers the maker's own app. `wiim` then controls them over UPnP, a standard
