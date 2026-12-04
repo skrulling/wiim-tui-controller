@@ -473,7 +473,7 @@ func printList(ctx context.Context, c *wiim.Client, sp []wiim.Speaker, asJSON bo
 		Muted    bool   `json:"muted"`
 		State    string `json:"state"`
 		Firmware string `json:"firmware"`
-		Basic    bool   `json:"basic,omitempty"` // playback and volume only (UPnP)
+		Profile  string `json:"profile"` // wiim, linkplay-4443 or basic (UPnP only)
 	}
 	var rows []row
 	for _, s := range sp {
@@ -483,7 +483,7 @@ func printList(ctx context.Context, c *wiim.Client, sp []wiim.Speaker, asJSON bo
 			// A follower plays whatever its main speaker plays.
 			role, state = "follower", "grouped"
 		}
-		rows = append(rows, row{s.Name, s.Host, s.Info.Project, role, st.Volume, st.Muted, state, s.Info.Firmware, s.Basic})
+		rows = append(rows, row{s.Name, s.Host, s.Model(), role, st.Volume, st.Muted, state, s.Info.Firmware, s.Profile.String()})
 	}
 	if asJSON {
 		return json.NewEncoder(os.Stdout).Encode(rows)
@@ -501,7 +501,7 @@ func printList(ctx context.Context, c *wiim.Client, sp []wiim.Speaker, asJSON bo
 			mute = " (muted)"
 		}
 		basic := ""
-		if r.Basic {
+		if r.Profile == wiim.ProfileBasic.String() {
 			basic = "  (basic control)"
 		}
 		fmt.Printf("%-28s %-15s vol %3d%s  %s%s\n", indent+r.Name, r.Host, r.Volume, mute, r.State, basic)

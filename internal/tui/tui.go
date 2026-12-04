@@ -198,15 +198,21 @@ func (m *model) fetchStatus(s wiim.Speaker) tea.Cmd {
 	}
 }
 
-func (m *model) fetchExtras(host string) tea.Cmd {
-	c := m.c
+func (m *model) fetchExtras(s wiim.Speaker) tea.Cmd {
+	c, host := m.c, s.Host
 	m.state(host).extrasFetched = time.Now()
+	sleepOK, balOK := s.Has(wiim.FeatureSleep), s.Has(wiim.FeatureBalance)
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
-		sleep, _ := c.SleepTimer(ctx, host)
-		bal, _ := c.Balance(ctx, host)
-		return extrasMsg{host: host, sleep: sleep, balance: bal}
+		msg := extrasMsg{host: host}
+		if sleepOK {
+			msg.sleep, _ = c.SleepTimer(ctx, host)
+		}
+		if balOK {
+			msg.balance, _ = c.Balance(ctx, host)
+		}
+		return msg
 	}
 }
 
@@ -215,8 +221,8 @@ func (m *model) refreshAll() tea.Cmd {
 	for _, s := range m.speakers {
 		cmds = append(cmds, m.fetchStatus(s))
 	}
-	if s := m.selectedSpeaker(); s != nil && !s.Basic && time.Since(m.state(s.Host).extrasFetched) > extrasEvery {
-		cmds = append(cmds, m.fetchExtras(s.Host))
+	if s := m.selectedSpeaker(); s != nil && !s.IsBasic() && time.Since(m.state(s.Host).extrasFetched) > extrasEvery {
+		cmds = append(cmds, m.fetchExtras(*s))
 	}
 	return tea.Batch(cmds...)
 }
@@ -365,7 +371,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		var cmds []tea.Cmd
 		if s := m.speakerByHost(msg.host); s != nil {
-			cmds = append(cmds, m.fetchStatus(*s), m.fetchExtras(s.Host))
+			cmds = append(cmds, m.fetchStatus(*s), m.fetchExtras(*s))
 		}
 		if msg.rescan && msg.err == nil {
 			// Speakers take a few seconds to regroup.
@@ -551,7 +557,7 @@ func (m *model) extrasForSelection() tea.Cmd {
 	if s == nil || time.Since(m.state(s.Host).extrasFetched) < extrasEvery {
 		return nil
 	}
-	return m.fetchExtras(s.Host)
+	return m.fetchExtras(*s)
 }
 
 func (m *model) changeVolume(s wiim.Speaker, delta int) tea.Cmd {

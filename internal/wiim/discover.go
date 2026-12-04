@@ -18,14 +18,20 @@ type Speaker struct {
 	Info      DeviceInfo
 	Group     Group // main speakers only: who follows it
 	Followers []GroupMember
-	Basic     bool // controlled over UPnP: playback and volume only
+	Profile   Profile // how wiim talks to it, and so what it can do
 }
 
 func (s Speaker) IsFollower() bool { return s.Info.IsFollower() }
 
+// IsBasic is true for speakers controlled over UPnP only.
+func (s Speaker) IsBasic() bool { return s.Profile == ProfileBasic }
+
+// Has reports whether wiim can do f on this speaker.
+func (s Speaker) Has(f Feature) bool { return s.Profile.Has(f) }
+
 // Model is a readable model name, e.g. "WiiM Sound Lite" from "WiiM_Sound_Lite_V2".
 func (s Speaker) Model() string {
-	if s.Basic && s.Info.Project == "" {
+	if s.IsBasic() && s.Info.Project == "" {
 		return "LinkPlay speaker"
 	}
 	p := strings.ReplaceAll(s.Info.Project, "_", " ")
@@ -37,8 +43,9 @@ func (s Speaker) Model() string {
 
 // Discover finds speakers via Bonjour/mDNS (service _linkplay._tcp) and,
 // optionally, at extra addresses. It then asks each one for its device info
-// and group, in parallel. Speakers whose HTTP API is locked are added with
-// Basic set if they answer over UPnP.
+// and group, in parallel, and works out each one's Profile: the HTTP API on
+// port 443 (WiiM), on port 4443 with LinkPlay's client certificate plus UPnP
+// (e.g. Audio Pro MkII), or UPnP only.
 func Discover(ctx context.Context, c *Client, timeout time.Duration, extraHosts []string) ([]Speaker, error) {
 	hosts := map[string]found{} // host -> name and UPnP port from mDNS
 	for _, h := range extraHosts {
@@ -66,22 +73,9 @@ func Discover(ctx context.Context, c *Client, timeout time.Duration, extraHosts 
 		wg.Add(1)
 		go func(host string, f found) {
 			defer wg.Done()
-			basic := false
-			info, err := c.DeviceInfo(ctx, host)
-			if err != nil {
-				// A locked API (or not a WiiM at all): try UPnP.
-				if info, err = c.ProbeUPnP(ctx, host, f.port); err != nil {
-					return
-				}
-				basic = true
-			}
-			s := Speaker{Name: f.name, Host: host, Info: info, Basic: basic}
-			if info.Name != "" {
-				s.Name = info.Name
-			}
-			if !basic && !info.IsFollower() {
-				s.Group, _ = c.Group(ctx, host)
-				s.Followers = s.Group.Members
+			s, ok := c.identify(ctx, host, f)
+			if !ok {
+				return
 			}
 			mu.Lock()
 			speakers = append(speakers, s)
@@ -92,6 +86,45 @@ func Discover(ctx context.Context, c *Client, timeout time.Duration, extraHosts 
 
 	Sort(speakers)
 	return speakers, nil
+}
+
+// identify works out how to talk to host and what it is. ok is false if it
+// isn't a speaker wiim can use, or didn't answer.
+func (c *Client) identify(ctx context.Context, host string, f found) (s Speaker, ok bool) {
+	profile := ProfileWiiM
+	var dev *upnpDevice
+	info, err := c.deviceInfoAs(ctx, host, ProfileWiiM)
+	if err != nil {
+		if unreachable(err) {
+			return s, false // off or slow: don't mistake it for another kind
+		}
+		if info, err = c.deviceInfoAs(ctx, host, ProfileMkII); err == nil {
+			profile = ProfileMkII
+		} else if unreachable(err) {
+			return s, false
+		} else {
+			profile = ProfileBasic
+		}
+		d, uinfo, uerr := c.probeUPnP(ctx, host, f.port)
+		if uerr != nil {
+			return s, false // playback state needs UPnP on both
+		}
+		dev = d
+		if profile == ProfileBasic {
+			info = uinfo
+		}
+	}
+	c.setHost(host, profile, dev)
+
+	s = Speaker{Name: f.name, Host: host, Info: info, Profile: profile}
+	if info.Name != "" {
+		s.Name = info.Name
+	}
+	if s.Has(FeatureGroup) && !info.IsFollower() {
+		s.Group, _ = c.Group(ctx, host)
+		s.Followers = s.Group.Members
+	}
+	return s, true
 }
 
 // Sort orders main speakers by name, each followed by its followers.

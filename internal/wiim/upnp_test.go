@@ -24,11 +24,11 @@ func TestBasicSpeakerOverUPnP(t *testing.T) {
 	for _, s := range sp {
 		if s.Name == "Big Boi" {
 			b = s
-		} else if s.Basic {
+		} else if s.IsBasic() {
 			t.Errorf("%s marked basic", s.Name)
 		}
 	}
-	if !b.Basic || b.Host != ap.Host || b.Info.UUID != ap.UUID || b.Model() != "LinkPlay speaker" || b.IsFollower() {
+	if !b.IsBasic() || b.Host != ap.Host || b.Info.UUID != ap.UUID || b.Model() != "LinkPlay speaker" || b.IsFollower() {
 		t.Fatalf("basic speaker not found right: %+v", b)
 	}
 
@@ -91,8 +91,70 @@ func TestBasicSpeakerOverUPnP(t *testing.T) {
 		t.Errorf("refused commands reached the speaker: %v", cl.Log[before:])
 	}
 
-	// A UPnP error comes back readable.
-	if _, err := c.ProbeUPnP(ctx, "127.0.0.1:1", 0); err == nil {
-		t.Error("probe of a closed port should fail")
+	// Nothing listening: not a speaker.
+	if sp, _ := wiim.Discover(ctx, c, 0, []string{"127.0.0.1:1"}); len(sp) != 0 {
+		t.Errorf("found %+v at a closed port", sp)
+	}
+}
+
+func TestMkIISpeaker(t *testing.T) {
+	cl := wiimtest.New(t, "Kitchen")
+	boi := cl.AddMkII(t, "Big Boi")
+	ost := cl.AddMkII(t, "Tak Øst")
+	cl.Join("Tak Øst", "Big Boi")
+	boi.State = "play"
+	c := wiim.NewClient()
+	for h, a := range cl.UPnPAddrs() {
+		c.SetUPnPAddress(h, a)
+	}
+	ctx := context.Background()
+
+	sp, err := wiim.Discover(ctx, c, 0, cl.Hosts())
+	if err != nil || len(sp) != 3 {
+		t.Fatalf("discover: %v %+v", err, sp)
+	}
+	byName := map[string]wiim.Speaker{}
+	for _, s := range sp {
+		byName[s.Name] = s
+	}
+	b, o := byName["Big Boi"], byName["Tak Øst"]
+	if byName["Kitchen"].Profile != wiim.ProfileWiiM || b.Profile != wiim.ProfileMkII || o.Profile != wiim.ProfileMkII {
+		t.Fatalf("profiles: %+v", sp)
+	}
+	if b.Model() != "A10MkII Speaker" || !o.IsFollower() || len(b.Followers) != 1 || b.Followers[0].UUID != ost.UUID {
+		t.Errorf("group or model wrong: %+v / %+v", b, o)
+	}
+	if !b.Has(wiim.FeatureGroup) || !b.Has(wiim.FeatureSleep) || b.Has(wiim.FeatureEQ) || b.Has(wiim.FeaturePlayMode) {
+		t.Error("MkII features wrong")
+	}
+
+	// Playback state and volume over UPnP.
+	st, err := c.Status(ctx, b.Host)
+	if err != nil || !st.Playing() || st.Title != "Basic & Song" {
+		t.Fatalf("status %+v %v", st, err)
+	}
+	before := len(cl.Log)
+	if err := c.SetFollowerVolume(ctx, b.Host, o.Host, 40); err != nil {
+		t.Fatal(err)
+	}
+	if ost.Volume != 40 || cl.Log[before] != "Tak Øst UPnP:SetVolume 40" {
+		t.Errorf("follower volume: %d via %v", ost.Volume, cl.Log[before:])
+	}
+
+	// Settings and grouping over the certificate API.
+	if err := c.SetSleepTimer(ctx, b.Host, 30*time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if d, err := c.SleepTimer(ctx, b.Host); err != nil || d != 30*time.Minute {
+		t.Errorf("sleep timer %v %v", d, err)
+	}
+	if _, err := c.EQList(ctx, b.Host); !errors.Is(err, wiim.ErrUnsupported) {
+		t.Errorf("EQ on MkII: %v", err)
+	}
+	if err := c.RemoveFromGroup(ctx, b.Host, o.Host); err != nil {
+		t.Fatal(err)
+	}
+	if ost.Leader != nil {
+		t.Error("Tak Øst still grouped")
 	}
 }

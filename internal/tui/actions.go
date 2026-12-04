@@ -68,56 +68,65 @@ func (m *model) actions(s wiim.Speaker) []action {
 		add(pb, "Forward 10 s", func() tea.Cmd { return m.seek(leader, seekStep) }, ".")
 		add(pb, "Back 10 s", func() tea.Cmd { return m.seek(leader, -seekStep) }, ",")
 	}
-	if s.Basic {
-		// UPnP only covers playback and volume.
-		muteLabel := "Mute"
-		if st.status.Muted {
-			muteLabel = "Unmute"
+	if leader.Has(wiim.FeaturePlayMode) {
+		shuffle, repeat := wiim.PlayMode(lst.Loop)
+		shuffleLabel := "Shuffle on"
+		if shuffle {
+			shuffleLabel = "Shuffle off"
 		}
-		add("Sound", muteLabel, func() tea.Cmd { return m.setMuted(s, !st.status.Muted) }, "m")
-		return out
+		add(pb, shuffleLabel, func() tea.Cmd { return m.setPlayMode(leader, !shuffle, repeat) }, "s")
+		add(pb, "Repeat: "+repeat+" → "+nextRepeat(repeat), func() tea.Cmd {
+			return m.setPlayMode(leader, shuffle, nextRepeat(repeat))
+		}, "R")
 	}
-	shuffle, repeat := wiim.PlayMode(lst.Loop)
-	shuffleLabel := "Shuffle on"
-	if shuffle {
-		shuffleLabel = "Shuffle off"
+	if leader.Has(wiim.FeaturePresets) {
+		add(pb, "Presets…", func() tea.Cmd { return m.openPresets(leader) }, "p")
 	}
-	add(pb, shuffleLabel, func() tea.Cmd { return m.setPlayMode(leader, !shuffle, repeat) }, "s")
-	add(pb, "Repeat: "+repeat+" → "+nextRepeat(repeat), func() tea.Cmd {
-		return m.setPlayMode(leader, shuffle, nextRepeat(repeat))
-	}, "R")
-	add(pb, "Presets…", func() tea.Cmd { return m.openPresets(leader) }, "p")
 
 	muteLabel := "Mute"
 	if st.status.Muted {
 		muteLabel = "Unmute"
 	}
 	add("Sound", muteLabel, func() tea.Cmd { return m.setMuted(s, !st.status.Muted) }, "m")
-	if !follower {
+	if !follower && s.Has(wiim.FeatureInput) {
 		add("Sound", "Input…", func() tea.Cmd { return m.openInputs(s) }, "i")
+	}
+	if !follower && s.Has(wiim.FeatureEQ) {
 		add("Sound", "EQ…", func() tea.Cmd { return m.openEQ(s) }, "e")
 	}
-	add("Sound", "Balance…", func() tea.Cmd { return m.openBalance(s) }, "B")
+	if s.Has(wiim.FeatureBalance) {
+		add("Sound", "Balance…", func() tea.Cmd { return m.openBalance(s) }, "B")
+	}
 
 	// Grouping
-	if follower {
-		add("Group", "Remove from "+leader.Name+"'s group", func() tea.Cmd { return m.confirmRemove(leader, s) }, "u")
-	} else {
-		if len(m.otherMains(s)) > 0 {
-			add("Group", "Join another speaker's group…", func() tea.Cmd { return m.openJoin(s) }, "g")
-		}
-		if len(m.standaloneOthers(s)) > 0 {
-			add("Group", "Add a speaker to this group…", func() tea.Cmd { return m.openAdd(s) }, "a")
-		}
-		if len(s.Followers) > 0 {
-			add("Group", "Ungroup", func() tea.Cmd { return m.confirmUngroup(s) }, "u")
+	if s.Has(wiim.FeatureGroup) {
+		if follower {
+			add("Group", "Remove from "+leader.Name+"'s group", func() tea.Cmd { return m.confirmRemove(leader, s) }, "u")
+		} else {
+			if len(m.otherMains(s)) > 0 {
+				add("Group", "Join another speaker's group…", func() tea.Cmd { return m.openJoin(s) }, "g")
+			}
+			if len(m.standaloneOthers(s)) > 0 {
+				add("Group", "Add a speaker to this group…", func() tea.Cmd { return m.openAdd(s) }, "a")
+			}
+			if len(s.Followers) > 0 {
+				add("Group", "Ungroup", func() tea.Cmd { return m.confirmUngroup(s) }, "u")
+			}
 		}
 	}
 
-	add("Speaker", "Sleep timer…", func() tea.Cmd { return m.openSleep(s) }, "z")
-	add("Speaker", "Rename…", func() tea.Cmd { return m.openRename(s) }, "c")
-	add("Speaker", "Status light…", func() tea.Cmd { return m.openLight(s) })
-	add("Speaker", "Restart speaker…", func() tea.Cmd { return m.confirmReboot(s) })
+	if s.Has(wiim.FeatureSleep) {
+		add("Speaker", "Sleep timer…", func() tea.Cmd { return m.openSleep(s) }, "z")
+	}
+	if s.Has(wiim.FeatureRename) {
+		add("Speaker", "Rename…", func() tea.Cmd { return m.openRename(s) }, "c")
+	}
+	if s.Has(wiim.FeatureLight) {
+		add("Speaker", "Status light…", func() tea.Cmd { return m.openLight(s) })
+	}
+	if s.Has(wiim.FeatureReboot) {
+		add("Speaker", "Restart speaker…", func() tea.Cmd { return m.confirmReboot(s) })
+	}
 	return out
 }
 
@@ -360,7 +369,7 @@ func (m *model) openBalance(s wiim.Speaker) tea.Cmd {
 func (m *model) otherMains(s wiim.Speaker) []wiim.Speaker {
 	var out []wiim.Speaker
 	for _, x := range m.speakers {
-		if !x.IsFollower() && !x.Basic && x.Host != s.Host {
+		if !x.IsFollower() && x.Profile == s.Profile && x.Host != s.Host {
 			out = append(out, x)
 		}
 	}
@@ -371,7 +380,7 @@ func (m *model) otherMains(s wiim.Speaker) []wiim.Speaker {
 func (m *model) standaloneOthers(s wiim.Speaker) []wiim.Speaker {
 	var out []wiim.Speaker
 	for _, x := range m.speakers {
-		if !x.IsFollower() && !x.Basic && x.Host != s.Host && len(x.Followers) == 0 {
+		if !x.IsFollower() && x.Profile == s.Profile && x.Host != s.Host && len(x.Followers) == 0 {
 			out = append(out, x)
 		}
 	}

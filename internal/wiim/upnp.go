@@ -25,6 +25,11 @@ import (
 	"time"
 )
 
+// SetUPnPAddress makes the client look for host's UPnP renderer at addr
+// (ip:port) instead of the usual port. Used by tests, whose fake speakers
+// serve the HTTP API and UPnP on separate ports of one address.
+func (c *Client) SetUPnPAddress(host, addr string) { c.upnpAddrs.Store(host, addr) }
+
 // ErrBasicControl is returned for features a basic-control speaker lacks.
 var ErrBasicControl = errors.New("not available on this speaker (basic control only)")
 
@@ -39,47 +44,47 @@ type upnpDevice struct {
 	modelLabel string
 }
 
-// IsBasic reports whether host is controlled over UPnP (see ProbeUPnP).
-func (c *Client) IsBasic(host string) bool { return c.upnp(host) != nil }
-
+// upnp is host's UPnP renderer, if playback and volume go over UPnP.
 func (c *Client) upnp(host string) *upnpDevice {
-	if v, ok := c.basic.Load(host); ok {
-		return v.(*upnpDevice)
+	if hi := c.host(host); hi != nil {
+		return hi.upnp
 	}
 	return nil
 }
 
-// ProbeUPnP checks whether host is a LinkPlay media renderer on port (0 for
-// the default) and, if so, remembers it so the playback and volume methods
-// use UPnP for it. It returns what the device says about itself.
-func (c *Client) ProbeUPnP(ctx context.Context, host string, port int) (DeviceInfo, error) {
+// probeUPnP checks whether host is a LinkPlay media renderer on port (0 for
+// the default, which is also tried if port fails) and returns it with what
+// it says about itself.
+func (c *Client) probeUPnP(ctx context.Context, host string, port int) (*upnpDevice, DeviceInfo, error) {
 	if port <= 0 {
 		port = DefaultUPnPPort
 	}
-	info, err := c.probeUPnP(ctx, host, port)
+	d, info, err := c.probeUPnPAt(ctx, host, port)
 	if err != nil && port != DefaultUPnPPort {
-		info, err = c.probeUPnP(ctx, host, DefaultUPnPPort)
+		d, info, err = c.probeUPnPAt(ctx, host, DefaultUPnPPort)
 	}
-	return info, err
+	return d, info, err
 }
 
-func (c *Client) probeUPnP(ctx context.Context, host string, port int) (DeviceInfo, error) {
+func (c *Client) probeUPnPAt(ctx context.Context, host string, port int) (*upnpDevice, DeviceInfo, error) {
 	base := "http://" + net.JoinHostPort(host, strconv.Itoa(port))
-	if _, _, err := net.SplitHostPort(host); err == nil {
+	if a, ok := c.upnpAddrs.Load(host); ok {
+		base = "http://" + a.(string)
+	} else if _, _, err := net.SplitHostPort(host); err == nil {
 		base = "http://" + host // the address already names a port
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/description.xml", nil)
 	if err != nil {
-		return DeviceInfo{}, err
+		return nil, DeviceInfo{}, err
 	}
 	req.Close = true
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return DeviceInfo{}, err
+		return nil, DeviceInfo{}, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return DeviceInfo{}, fmt.Errorf("UPnP description: %s", resp.Status)
+		return nil, DeviceInfo{}, fmt.Errorf("UPnP description: %s", resp.Status)
 	}
 	var desc struct {
 		Device struct {
@@ -95,7 +100,7 @@ func (c *Client) probeUPnP(ctx context.Context, host string, port int) (DeviceIn
 		} `xml:"device"`
 	}
 	if err := xml.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&desc); err != nil {
-		return DeviceInfo{}, fmt.Errorf("UPnP description: %w", err)
+		return nil, DeviceInfo{}, fmt.Errorf("UPnP description: %w", err)
 	}
 	d := &upnpDevice{base: base, name: strings.TrimSpace(desc.Device.FriendlyName), udn: desc.Device.UDN}
 	for _, s := range desc.Device.Services {
@@ -107,17 +112,16 @@ func (c *Client) probeUPnP(ctx context.Context, host string, port int) (DeviceIn
 		}
 	}
 	if d.transport == "" || d.rendering == "" {
-		return DeviceInfo{}, fmt.Errorf("%s isn't a UPnP media renderer", host)
+		return nil, DeviceInfo{}, fmt.Errorf("%s isn't a UPnP media renderer", host)
 	}
 	d.modelLabel = strings.TrimSpace(desc.Device.Manufacturer + " " + desc.Device.ModelName)
-	c.basic.Store(host, d)
 
 	uuid := strings.ToUpper(strings.TrimSpace(desc.Device.UUID))
 	if uuid == "" { // UDN is uuid:FF98F0D9-E0BD-1204-C522-D972FF98F0D9
 		uuid = strings.ToUpper(strings.ReplaceAll(strings.TrimPrefix(d.udn, "uuid:"), "-", ""))
 		uuid = uuid[:min(24, len(uuid))]
 	}
-	return DeviceInfo{UUID: uuid, Name: d.name, Group: "0", Project: d.modelLabel}, nil
+	return d, DeviceInfo{UUID: uuid, Name: d.name, Group: "0", Project: d.modelLabel}, nil
 }
 
 // soap calls a UPnP action and returns the response body.

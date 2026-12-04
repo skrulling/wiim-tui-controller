@@ -31,8 +31,8 @@ your network, from one screen, plus one-line commands for scripts.
 ```
 
 - Finds your speakers by itself. No setup, no account, no cloud.
-- Also finds other LinkPlay speakers, such as older Audio Pro models, and
-  controls their playback and volume (see [Other LinkPlay speakers](#other-linkplay-speakers)).
+- Also finds other LinkPlay speakers, such as Audio Pro, including grouping on
+  Audio Pro's second generation (see [Other LinkPlay speakers](#other-linkplay-speakers)).
 - Three panels with lazygit's navigation: **← →** or **1 2 3** to move,
   **↑ ↓** and **Enter** inside, **Esc** to go back.
 - **?** lists every key for where you are, and runs the one you pick, so
@@ -165,20 +165,32 @@ one answer in a fraction of a second.
 ## Other LinkPlay speakers
 
 WiiM speakers are built on LinkPlay, and so are speakers from several other
-brands (Audio Pro, Arylic, iEast and more). `wiim` finds them too. Those that
-answer the same HTTP API should work like a WiiM.
+brands, such as Audio Pro. `wiim` finds them too, and works out how to talk to
+each one:
 
-On some, such as older Audio Pro models (not the W series), the HTTP API only
-answers the maker's own app. `wiim` then controls them over UPnP, a standard
-every LinkPlay speaker supports, and marks them **basic control**:
+- **Full control** for speakers with the same HTTP API as WiiM.
+- **Audio Pro second generation** (A10 MkII, A15, C20 and others on firmware
+  1.56+): their HTTP API is on port 4443 and only answers apps that present
+  LinkPlay's client certificate, which `wiim` includes (see below). That API
+  covers device info, grouping, inputs, renaming, the sleep timer and restart;
+  playback, volume and what's playing come from the speaker's UPnP renderer.
+  These models have no EQ, presets, balance, shuffle/repeat or status light.
+- **Basic control** for anything else that only answers over UPnP: volume,
+  mute, play/pause/next/previous/seek and what's playing.
 
-| Works | Doesn't |
-|---|---|
-| Volume and mute | Grouping |
-| Play, pause, next, previous, seek | Inputs, EQ, presets |
-| What's playing, album art, stream quality | Rename, sleep timer, balance, status light |
+Speakers can only be grouped with speakers of the same kind (WiiM with WiiM,
+Audio Pro with Audio Pro).
 
-Checked with four older Audio Pro speakers, including an A15. Other brands are untested.
+Checked with an Audio Pro C20, A15 and two A10 MkII. Reading status, groups and
+settings was checked on the speakers; changing them (volume, grouping, inputs,
+renaming, sleep timer, restart) on Audio Pros so far only against simulated
+speakers. Other brands are untested.
+
+**About the certificate:** `internal/wiim/certs/linkplay_client.pem` is the
+shared client certificate built into LinkPlay's apps, not tied to any user or
+speaker. It comes from [linkplay-cli](https://github.com/ramikg/linkplay-cli)
+and is the same file Home Assistant's LinkPlay integration (python-linkplay)
+and pywiim use. It is only sent to speakers on your network, on port 4443.
 
 ## Troubleshooting
 
@@ -198,8 +210,11 @@ Checked with four older Audio Pro speakers, including an A15. Other brands are u
 It finds speakers with mDNS (`_linkplay._tcp`) and reads each one's role in a
 group from `getStatusEx`. The speakers use a self-signed certificate, so
 certificate checks are skipped for these local requests. Speakers that refuse
-the API are controlled through their UPnP media renderer (`AVTransport` and
-`RenderingControl`, found from `/description.xml`).
+port 443 are tried on port 4443 with LinkPlay's client certificate, and their
+playback state comes from their UPnP media renderer (`AVTransport` and
+`RenderingControl`, found from `/description.xml`). A speaker that doesn't
+answer at all is left out rather than tried another way, so a slow WiiM is
+never mistaken for a basic one.
 
 Grouping (`multiroom:*`, `ConnectMasterAp:JoinGroupMaster`), balance and the
 status light aren't in the official documentation; they come from the WiiM

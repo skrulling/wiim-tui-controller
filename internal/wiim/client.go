@@ -9,6 +9,7 @@ import (
 	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -22,8 +23,11 @@ import (
 // certificate, so certificate checks are skipped; requests only go to
 // addresses on the local network that were discovered or given by the user.
 type Client struct {
-	http  *http.Client
-	basic sync.Map // host -> *upnpDevice, for speakers controlled over UPnP
+	http     *http.Client
+	certHTTP *http.Client // presents LinkPlay's client certificate (port 4443)
+	hosts    sync.Map     // host -> *hostInfo, for speakers that aren't plain WiiM
+	// host -> ip:port of its UPnP renderer, when not the usual port (tests)
+	upnpAddrs sync.Map
 }
 
 func NewClient() *Client {
@@ -32,23 +36,32 @@ func NewClient() *Client {
 		MaxIdleConnsPerHost: 2,
 		IdleConnTimeout:     30 * time.Second,
 	}
-	return &Client{http: &http.Client{Transport: tr, Timeout: 4 * time.Second}}
+	return &Client{http: &http.Client{Transport: tr, Timeout: 4 * time.Second}, certHTTP: newCertClient()}
 }
 
 // Command runs a raw API command and returns the response body.
 func (c *Client) Command(ctx context.Context, host, cmd string) ([]byte, error) {
-	if c.IsBasic(host) {
+	p := c.ProfileOf(host)
+	if p == ProfileBasic {
 		return nil, ErrBasicControl
 	}
+	return c.commandAs(ctx, host, p, cmd)
+}
+
+// commandAs sends cmd the way a speaker with profile p expects.
+func (c *Client) commandAs(ctx context.Context, host string, p Profile, cmd string) ([]byte, error) {
 	// The API expects ':' literally, so only escape what can't go in a URL
 	// (e.g. spaces in EQ names like "Bass Booster").
 	esc := strings.NewReplacer(" ", "%20", "&", "%26", "#", "%23", "+", "%2B", "%", "%25", "\"", "%22", "<", "%3C", ">", "%3E")
-	u := "https://" + host + "/httpapi.asp?command=" + esc.Replace(cmd)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	hc := c.http
+	if p == ProfileMkII {
+		hc = c.certHTTP
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL(host, p)+esc.Replace(cmd), nil)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.http.Do(req)
+	resp, err := hc.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -60,8 +73,14 @@ func (c *Client) Command(ctx context.Context, host, cmd string) ([]byte, error) 
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("%s: HTTP %d", cmd, resp.StatusCode)
 	}
+	if strings.TrimSpace(string(body)) == "unknown command" {
+		return nil, fmt.Errorf("%s: %w", cmd, ErrUnsupported)
+	}
 	return body, nil
 }
+
+// ErrUnsupported is returned when a speaker doesn't know a command.
+var ErrUnsupported = errors.New("this speaker doesn't support that")
 
 func (c *Client) commandJSON(ctx context.Context, host, cmd string, v any) error {
 	body, err := c.Command(ctx, host, cmd)
@@ -106,10 +125,20 @@ type DeviceInfo struct {
 func (d DeviceInfo) IsFollower() bool { return d.Group == "1" }
 
 func (c *Client) DeviceInfo(ctx context.Context, host string) (DeviceInfo, error) {
+	return c.deviceInfoAs(ctx, host, c.ProfileOf(host))
+}
+
+func (c *Client) deviceInfoAs(ctx context.Context, host string, p Profile) (DeviceInfo, error) {
 	var d DeviceInfo
-	err := c.commandJSON(ctx, host, "getStatusEx", &d)
+	body, err := c.commandAs(ctx, host, p, "getStatusEx")
+	if err != nil {
+		return d, err
+	}
+	if err := json.Unmarshal(body, &d); err != nil {
+		return d, fmt.Errorf("getStatusEx: unexpected reply %q", truncate(string(body), 80))
+	}
 	d.UUID = strings.ToUpper(d.UUID)
-	return d, err
+	return d, nil
 }
 
 // ---- Playback status --------------------------------------------------------
@@ -289,7 +318,7 @@ func (c *Client) Group(ctx context.Context, host string) (Group, error) {
 // ---- Control ----------------------------------------------------------------
 
 func (c *Client) SetVolume(ctx context.Context, host string, v int) error {
-	if c.IsBasic(host) {
+	if c.upnp(host) != nil {
 		return c.upnpCall(ctx, host, "RenderingControl", "SetVolume",
 			fmt.Sprintf("<Channel>Master</Channel><DesiredVolume>%d</DesiredVolume>", clamp(v, 0, 100)))
 	}
@@ -302,7 +331,7 @@ func (c *Client) SetMute(ctx context.Context, host string, muted bool) error {
 	if muted {
 		n = 1
 	}
-	if c.IsBasic(host) {
+	if c.upnp(host) != nil {
 		return c.upnpCall(ctx, host, "RenderingControl", "SetMute",
 			fmt.Sprintf("<Channel>Master</Channel><DesiredMute>%d</DesiredMute>", n))
 	}
@@ -310,31 +339,31 @@ func (c *Client) SetMute(ctx context.Context, host string, muted bool) error {
 }
 
 func (c *Client) TogglePlay(ctx context.Context, host string) error {
-	if c.IsBasic(host) {
+	if c.upnp(host) != nil {
 		return c.upnpTogglePlay(ctx, host)
 	}
 	return c.expectOK(ctx, host, "setPlayerCmd:onepause")
 }
 func (c *Client) Play(ctx context.Context, host string) error {
-	if c.IsBasic(host) {
+	if c.upnp(host) != nil {
 		return c.upnpCall(ctx, host, "AVTransport", "Play", "<Speed>1</Speed>")
 	}
 	return c.expectOK(ctx, host, "setPlayerCmd:resume")
 }
 func (c *Client) Pause(ctx context.Context, host string) error {
-	if c.IsBasic(host) {
+	if c.upnp(host) != nil {
 		return c.upnpCall(ctx, host, "AVTransport", "Pause", "")
 	}
 	return c.expectOK(ctx, host, "setPlayerCmd:pause")
 }
 func (c *Client) Next(ctx context.Context, host string) error {
-	if c.IsBasic(host) {
+	if c.upnp(host) != nil {
 		return c.upnpCall(ctx, host, "AVTransport", "Next", "")
 	}
 	return c.expectOK(ctx, host, "setPlayerCmd:next")
 }
 func (c *Client) Prev(ctx context.Context, host string) error {
-	if c.IsBasic(host) {
+	if c.upnp(host) != nil {
 		return c.upnpCall(ctx, host, "AVTransport", "Previous", "")
 	}
 	return c.expectOK(ctx, host, "setPlayerCmd:prev")

@@ -364,13 +364,13 @@ func (m *model) writeFooter(b *strings.Builder, w int) {
 		switch m.focus {
 		case panelSpeakers:
 			keys = []keyHint{{"↑↓", "speaker", ""}, {"enter", "actions", "enter"}, {"space", "play", "space"}, {"+/-", "volume", ""}}
-			if s := m.selectedSpeaker(); s != nil && !s.IsFollower() && !s.Basic && len(m.otherMains(*s)) > 0 {
+			if s := m.selectedSpeaker(); s != nil && !s.IsFollower() && s.Has(wiim.FeatureGroup) && len(m.otherMains(*s)) > 0 {
 				keys = append(keys, keyHint{"g", "group", "g"})
 			}
 		case panelPlayer:
 			keys = []keyHint{{"enter", "play/pause", "enter"}, {"↑↓", "volume", ""}, {",/.", "seek", ""},
 				{"n", "next", "n"}, {"b", "previous", "b"}}
-			if s := m.selectedSpeaker(); s == nil || !m.leaderOf(*s).Basic {
+			if s := m.selectedSpeaker(); s == nil || m.leaderOf(*s).Has(wiim.FeaturePlayMode) {
 				keys = append(keys, keyHint{"s", "shuffle", "s"}, keyHint{"R", "repeat", "R"})
 			}
 		case panelSettings:

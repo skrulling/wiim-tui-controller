@@ -91,19 +91,25 @@ func (m *model) settings(s wiim.Speaker) []setting {
 		out = append(out, setting{label: label, value: value, open: open})
 	}
 
-	if s.Basic {
+	if s.IsBasic() {
 		explain := func() tea.Cmd {
-			m.flash("This speaker's API is locked, so only playback and volume work here", false)
+			m.flash("This speaker only answers over UPnP, so only playback and volume work here", false)
 			return nil
 		}
 		add("Name", s.Name, explain)
 		add("Control", "basic: playback and volume", explain)
 		return out
 	}
-	add("Name", s.Name, func() tea.Cmd { return m.openRename(s) })
-	add("Group", m.roleText(s), func() tea.Cmd { return m.openGroupMenu(s) })
-	if !follower {
+	if s.Has(wiim.FeatureRename) {
+		add("Name", s.Name, func() tea.Cmd { return m.openRename(s) })
+	}
+	if s.Has(wiim.FeatureGroup) {
+		add("Group", m.roleText(s), func() tea.Cmd { return m.openGroupMenu(s) })
+	}
+	if !follower && s.Has(wiim.FeatureInput) {
 		add("Input", wiim.SourceName(st.status.Mode), func() tea.Cmd { return m.openInputs(s) })
+	}
+	if !follower && s.Has(wiim.FeatureEQ) {
 		add("EQ", "choose a preset", func() tea.Cmd { return m.openEQ(s) })
 	}
 	bal, sleep := "…", "…"
@@ -114,10 +120,18 @@ func (m *model) settings(s wiim.Speaker) []setting {
 			sleep = shortDuration(st.sleep) + " left"
 		}
 	}
-	add("Balance", bal, func() tea.Cmd { return m.openBalance(s) })
-	add("Sleep timer", sleep, func() tea.Cmd { return m.openSleep(s) })
-	add("Status light", "on or off", func() tea.Cmd { return m.openLight(s) })
-	add("Restart", "", func() tea.Cmd { return m.confirmReboot(s) })
+	if s.Has(wiim.FeatureBalance) {
+		add("Balance", bal, func() tea.Cmd { return m.openBalance(s) })
+	}
+	if s.Has(wiim.FeatureSleep) {
+		add("Sleep timer", sleep, func() tea.Cmd { return m.openSleep(s) })
+	}
+	if s.Has(wiim.FeatureLight) {
+		add("Status light", "on or off", func() tea.Cmd { return m.openLight(s) })
+	}
+	if s.Has(wiim.FeatureReboot) {
+		add("Restart", "", func() tea.Cmd { return m.confirmReboot(s) })
+	}
 	return out
 }
 
@@ -167,9 +181,9 @@ func (m *model) settingsBody(s wiim.Speaker, w int) string {
 		subtleSt.Render("Model     ") + s.Model(),
 		subtleSt.Render("Address   ") + s.Host,
 		subtleSt.Render("Wi-Fi     ") + wifiText(s.Info.RSSI),
-		subtleSt.Render("Firmware  ") + strings.TrimPrefix(s.Info.Firmware, "Linkplay."),
+		subtleSt.Render("Firmware  ") + firmwareText(s.Info.Firmware),
 	}
-	if s.Basic {
+	if s.IsBasic() {
 		info = []string{
 			subtleSt.Render("Model     ") + s.Model(),
 			subtleSt.Render("Address   ") + s.Host,
@@ -256,7 +270,7 @@ func (m *model) openKeysMenu() {
 			if m.settingCursor < len(set) {
 				st := set[m.settingCursor]
 				label := "Change " + strings.ToLower(st.label)
-				if s.Basic {
+				if s.IsBasic() {
 					label = "What works on this speaker"
 				}
 				item(label, "enter", st.open)
@@ -299,4 +313,19 @@ func (m *model) openKeysMenu() {
 	item("Quit", "q", func() tea.Cmd { return tea.Quit })
 	mn.first()
 	m.menu = mn
+}
+
+// firmwareText is the version number from either firmware format:
+// "Linkplay.5.2.829446" or "audiopro_c20-user 1.56 1.56 1.56.634269 test-keys".
+func firmwareText(fw string) string {
+	best := strings.TrimPrefix(fw, "Linkplay.")
+	if f := strings.Fields(fw); len(f) > 1 {
+		best = ""
+		for _, p := range f {
+			if strings.Count(p, ".") > strings.Count(best, ".") && strings.Trim(p, "0123456789.") == "" {
+				best = p
+			}
+		}
+	}
+	return best
 }

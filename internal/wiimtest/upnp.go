@@ -1,9 +1,11 @@
 package wiimtest
 
 import (
+	"crypto/tls"
 	"fmt"
 	"html"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -71,10 +73,14 @@ func (c *Cluster) handleUPnP(s *Speaker, w http.ResponseWriter, r *http.Request)
 	case "GetMute":
 		reply("<CurrentMute>" + b01(s.Muted) + "</CurrentMute>")
 	case "GetPositionInfo":
+		artHost := s.Host
+		if s.UPnPAddr != "" {
+			artHost = s.UPnPAddr
+		}
 		didl := `<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:song="www.wiimu.com/song/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/"><item id="0">` +
 			`<song:rate_hz>48000</song:rate_hz><song:format_s>24</song:format_s><song:bitrate>0</song:bitrate>` +
 			`<res>spotify:track:abc</res><dc:title>Basic &amp;amp; Song</dc:title><upnp:artist>UPnP Artist</upnp:artist>` +
-			`<upnp:album>UPnP Album</upnp:album><upnp:albumArtURI>http://` + s.Host + `/art.png</upnp:albumArtURI></item></DIDL-Lite>`
+			`<upnp:album>UPnP Album</upnp:album><upnp:albumArtURI>http://` + artHost + `/art.png</upnp:albumArtURI></item></DIDL-Lite>`
 		reply("<Track>1</Track><TrackDuration>0:03:00</TrackDuration><TrackMetaData>" + html.EscapeString(didl) +
 			"</TrackMetaData><RelTime>" + fmtHMS(s.Position) + "</RelTime>")
 	case "SetVolume":
@@ -106,4 +112,59 @@ func (c *Cluster) handleUPnP(s *Speaker, w http.ResponseWriter, r *http.Request)
 func fmtHMS(d time.Duration) string {
 	s := int(d.Seconds())
 	return fmt.Sprintf("%d:%02d:%02d", s/3600, s/60%60, s%60)
+}
+
+// AddMkII starts a fake second-generation LinkPlay speaker (like an Audio Pro
+// A10 MkII): its HTTP API needs LinkPlay's client certificate and lacks
+// player status, track info, EQ, presets, balance and play mode; those come
+// from its UPnP renderer, served on a second port. Point the client at it
+// with UPnPAddrs.
+func (c *Cluster) AddMkII(t *testing.T, name string) *Speaker {
+	s := &Speaker{Name: name, UUID: fmt.Sprintf("FF9800000000000000000%03X", len(c.speakers)), Volume: 20, State: "stop", Loop: 4, MkII: true}
+	api := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 ||
+			len(r.TLS.PeerCertificates[0].Subject.Organization) == 0 ||
+			r.TLS.PeerCertificates[0].Subject.Organization[0] != "Linkplay" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		c.handle(s, w, r.URL.Query().Get("command"))
+	}))
+	api.TLS = &tls.Config{ClientAuth: tls.RequireAnyClientCert}
+	api.Config.ErrorLog = log.New(io.Discard, "", 0) // clients without the certificate are expected
+	api.StartTLS()
+	t.Cleanup(api.Close)
+	upnp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c.handleUPnP(s, w, r)
+	}))
+	t.Cleanup(upnp.Close)
+	s.Host = strings.TrimPrefix(api.URL, "https://")
+	s.UPnPAddr = strings.TrimPrefix(upnp.URL, "http://")
+	c.mu.Lock()
+	c.speakers = append(c.speakers, s)
+	c.mu.Unlock()
+	return s
+}
+
+// UPnPAddrs maps each MkII speaker's host to its UPnP address, for
+// wiim.Client.SetUPnPAddress.
+func (c *Cluster) UPnPAddrs() map[string]string {
+	out := map[string]string{}
+	for _, s := range c.speakers {
+		if s.UPnPAddr != "" {
+			out[s.Host] = s.UPnPAddr
+		}
+	}
+	return out
+}
+
+// mkiiLacks is what the port-4443 API of a MkII speaker doesn't know.
+func mkiiLacks(cmd string) bool {
+	for _, p := range []string{"getPlayerStatus", "getMetaInfo", "EQ", "getPresetInfo", "getChannelBalance",
+		"setChannelBalance", "setPlayerCmd:loopmode", "LED_SWITCH_SET"} {
+		if strings.HasPrefix(cmd, p) {
+			return true
+		}
+	}
+	return false
 }
