@@ -181,10 +181,10 @@ each one:
 Speakers can only be grouped with speakers of the same kind (WiiM with WiiM,
 Audio Pro with Audio Pro).
 
-Checked with an Audio Pro C20, A15 and two A10 MkII. Reading status, groups and
-settings was checked on the speakers; changing them (volume, grouping, inputs,
-renaming, sleep timer, restart) on Audio Pros so far only against simulated
-speakers. Other brands are untested.
+Checked with an Audio Pro C20, A15 and two A10 MkII: status, groups and
+settings on all four; volume, mute, sleep timer, joining and leaving a group,
+and switching input on the A15. Renaming and restarting haven't been tried on
+an Audio Pro. Other brands are untested.
 
 **About the certificate:** `internal/wiim/certs/linkplay_client.pem` is the
 shared client certificate built into LinkPlay's apps, not tied to any user or
