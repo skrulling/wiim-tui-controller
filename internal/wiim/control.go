@@ -15,8 +15,10 @@ import (
 // the WiiM Home app for those).
 
 // JoinGroup makes `host` follow the speaker at `mainIP`. Sent to the joiner.
+// The ":wifi0.0.0.0" suffix is what python-linkplay and pywiim send; older
+// multiroom firmware (e.g. Audio Pro MkII) needs it.
 func (c *Client) JoinGroup(ctx context.Context, host, mainIP string) error {
-	_, err := c.Command(ctx, host, "ConnectMasterAp:JoinGroupMaster:eth"+mainIP)
+	_, err := c.Command(ctx, host, "ConnectMasterAp:JoinGroupMaster:eth"+mainIP+":wifi0.0.0.0")
 	return err
 }
 

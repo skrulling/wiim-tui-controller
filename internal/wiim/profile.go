@@ -93,8 +93,9 @@ func newCertClient() *http.Client {
 
 // hostInfo is what discovery learned about how to reach a speaker.
 type hostInfo struct {
-	profile Profile
-	upnp    *upnpDevice // for ProfileMkII and ProfileBasic
+	profile  Profile
+	upnp     *upnpDevice // for ProfileMkII and ProfileBasic; nil until found
+	upnpPort int         // from mDNS, for finding it again
 }
 
 func (c *Client) host(h string) *hostInfo {
@@ -112,12 +113,23 @@ func (c *Client) ProfileOf(host string) Profile {
 	return ProfileWiiM
 }
 
-func (c *Client) setHost(host string, p Profile, d *upnpDevice) {
+func (c *Client) setHost(host string, p Profile, d *upnpDevice, upnpPort int) {
 	if p == ProfileWiiM {
 		c.hosts.Delete(host)
 		return
 	}
-	c.hosts.Store(host, &hostInfo{profile: p, upnp: d})
+	c.hosts.Store(host, &hostInfo{profile: p, upnp: d, upnpPort: upnpPort})
+}
+
+// ensureUPnP finds host's UPnP renderer if discovery couldn't.
+func (c *Client) ensureUPnP(ctx context.Context, host string) {
+	hi := c.host(host)
+	if hi == nil || hi.upnp != nil {
+		return
+	}
+	if d, _, err := c.probeUPnP(ctx, host, hi.upnpPort); err == nil {
+		c.setHost(host, hi.profile, d, hi.upnpPort)
+	}
 }
 
 // apiURL is where host's HTTP API lives for the given profile.

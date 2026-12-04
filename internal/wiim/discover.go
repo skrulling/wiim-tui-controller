@@ -98,23 +98,27 @@ func (c *Client) identify(ctx context.Context, host string, f found) (s Speaker,
 		if unreachable(err) {
 			return s, false // off or slow: don't mistake it for another kind
 		}
+		// It answered on 443, so it's on: whatever happens on 4443
+		// (refused, wrong certificate, or silence), UPnP is still worth a try.
 		if info, err = c.deviceInfoAs(ctx, host, ProfileMkII); err == nil {
 			profile = ProfileMkII
-		} else if unreachable(err) {
-			return s, false
 		} else {
 			profile = ProfileBasic
 		}
 		d, uinfo, uerr := c.probeUPnP(ctx, host, f.port)
-		if uerr != nil {
-			return s, false // playback state needs UPnP on both
+		switch {
+		case uerr == nil:
+			dev = d
+			if profile == ProfileBasic {
+				info = uinfo
+			}
+		case profile == ProfileBasic:
+			return s, false // nothing wiim can use
 		}
-		dev = d
-		if profile == ProfileBasic {
-			info = uinfo
-		}
+		// A MkII whose UPnP didn't answer this time is kept; Status
+		// tries UPnP again on the next refresh.
 	}
-	c.setHost(host, profile, dev)
+	c.setHost(host, profile, dev, f.port)
 
 	s = Speaker{Name: f.name, Host: host, Info: info, Profile: profile}
 	if info.Name != "" {

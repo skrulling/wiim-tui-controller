@@ -43,7 +43,7 @@ func (timeoutErr) Temporary() bool { return true }
 func TestRescanRestoresFullAPI(t *testing.T) {
 	host, _ := fakeSpeaker(t)
 	c := NewClient()
-	c.setHost(host, ProfileBasic, &upnpDevice{})
+	c.setHost(host, ProfileBasic, &upnpDevice{}, 0)
 	if _, err := c.EQList(context.Background(), host); !errors.Is(err, ErrBasicControl) {
 		t.Fatalf("setup: %v", err)
 	}

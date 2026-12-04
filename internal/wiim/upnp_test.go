@@ -158,3 +158,52 @@ func TestMkIISpeaker(t *testing.T) {
 		t.Error("Tak Øst still grouped")
 	}
 }
+
+// Muting a MkII main speaker mutes its group, like on a WiiM.
+func TestMkIIGroupMute(t *testing.T) {
+	cl := wiimtest.New(t)
+	boi := cl.AddMkII(t, "Big Boi")
+	ost := cl.AddMkII(t, "Tak Øst")
+	cl.Join("Tak Øst", "Big Boi")
+	c := wiim.NewClient()
+	for h, a := range cl.UPnPAddrs() {
+		c.SetUPnPAddress(h, a)
+	}
+	ctx := context.Background()
+	if _, err := wiim.Discover(ctx, c, 0, cl.Hosts()); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetMute(ctx, boi.Host, true); err != nil {
+		t.Fatal(err)
+	}
+	if !boi.Muted || !ost.Muted {
+		t.Errorf("muted: main %v follower %v", boi.Muted, ost.Muted)
+	}
+	if err := c.SetMute(ctx, boi.Host, false); err != nil {
+		t.Fatal(err)
+	}
+	if boi.Muted || ost.Muted {
+		t.Errorf("unmuted: main %v follower %v", boi.Muted, ost.Muted)
+	}
+}
+
+// A MkII whose UPnP renderer is briefly unreachable is kept, and works
+// once UPnP answers again.
+func TestMkIIWithoutUPnPAtFirst(t *testing.T) {
+	cl := wiimtest.New(t)
+	boi := cl.AddMkII(t, "Big Boi")
+	c := wiim.NewClient()
+	c.SetUPnPAddress(boi.Host, "127.0.0.1:1") // nothing there
+	ctx := context.Background()
+	sp, err := wiim.Discover(ctx, c, 0, cl.Hosts())
+	if err != nil || len(sp) != 1 || sp[0].Profile != wiim.ProfileMkII {
+		t.Fatalf("discover: %v %+v", err, sp)
+	}
+	if _, err := c.Status(ctx, boi.Host); err == nil {
+		t.Error("status should fail without UPnP")
+	}
+	c.SetUPnPAddress(boi.Host, boi.UPnPAddr)
+	if st, err := c.Status(ctx, boi.Host); err != nil || st.Volume != 20 {
+		t.Errorf("status after UPnP came back: %+v %v", st, err)
+	}
+}

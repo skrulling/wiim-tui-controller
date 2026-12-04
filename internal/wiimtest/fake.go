@@ -181,7 +181,7 @@ func (c *Cluster) handle(s *Speaker, w http.ResponseWriter, cmd string) {
 		}
 		js(map[string]any{"slaves": len(list), "group_type": gt, "slave_list": list})
 	case strings.HasPrefix(cmd, "ConnectMasterAp:JoinGroupMaster:eth"):
-		target := arg("ConnectMasterAp:JoinGroupMaster:eth")
+		target := strings.TrimSuffix(arg("ConnectMasterAp:JoinGroupMaster:eth"), ":wifi0.0.0.0")
 		if target == "0" {
 			c.leave(s)
 		} else if l := c.byHost(target); l != nil {
@@ -191,6 +191,11 @@ func (c *Cluster) handle(s *Speaker, w http.ResponseWriter, cmd string) {
 	case strings.HasPrefix(cmd, "multiroom:SlaveKickout:"):
 		if f := c.byHost(arg("multiroom:SlaveKickout:")); f != nil && f.Leader == s {
 			c.leave(f)
+		}
+		ok()
+	case strings.HasPrefix(cmd, "setPlayerCmd:slave_mute:"):
+		for _, m := range s.Members {
+			m.Muted = arg("setPlayerCmd:slave_mute:") == "mute"
 		}
 		ok()
 	case cmd == "multiroom:Ungroup":

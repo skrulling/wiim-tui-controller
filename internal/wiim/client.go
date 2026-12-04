@@ -178,6 +178,7 @@ type Status struct {
 func (s Status) Playing() bool { return s.State == "play" || s.State == "loading" }
 
 func (c *Client) Status(ctx context.Context, host string) (Status, error) {
+	c.ensureUPnP(ctx, host)
 	if d := c.upnp(host); d != nil {
 		return c.upnpStatus(ctx, d)
 	}
@@ -332,8 +333,19 @@ func (c *Client) SetMute(ctx context.Context, host string, muted bool) error {
 		n = 1
 	}
 	if c.upnp(host) != nil {
-		return c.upnpCall(ctx, host, "RenderingControl", "SetMute",
+		err := c.upnpCall(ctx, host, "RenderingControl", "SetMute",
 			fmt.Sprintf("<Channel>Master</Channel><DesiredMute>%d</DesiredMute>", n))
+		if err == nil && c.ProfileOf(host) == ProfileMkII {
+			// UPnP mutes only this speaker; on a WiiM, muting the main
+			// speaker mutes its group, so do that too. Harmless when it has
+			// no followers; ignored if the speaker doesn't know it.
+			word := "unmute"
+			if muted {
+				word = "mute"
+			}
+			c.Command(ctx, host, "setPlayerCmd:slave_mute:"+word) //nolint:errcheck
+		}
+		return err
 	}
 	return c.expectOK(ctx, host, fmt.Sprintf("setPlayerCmd:mute:%d", n))
 }
